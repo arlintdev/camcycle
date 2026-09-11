@@ -17,6 +17,7 @@ reconfiguration.
 | `⌃⌘1` … `⌃⌘9` | Switch to camera 1–9, in the order shown in the menu |
 | `⌃⌘0` | Cycle to the next camera |
 | `⌃⌘A` | Start or stop auto-switching |
+| `⌃⌘P` | Pause sharing — release every camera |
 
 ## Install
 
@@ -34,6 +35,22 @@ Requires macOS 14 or later, Apple silicon or Intel.
 
 The menu's top line tells you where things stand: *not installed*, *installed
 but not receiving video*, or *feeding "CamCycle" from …*.
+
+## Pausing
+
+**Pause Sharing** (`⌃⌘P`) stops the capture session outright. Every physical
+camera is released, so the indicator light goes out and other apps can claim
+the camera exclusively. The virtual camera stays published — apps that have
+selected it keep working — and shows a placeholder card instead of video.
+
+Resuming puts everything back, including a rotation that was running when you
+paused. Choosing a camera while paused resumes automatically, since picking a
+camera you cannot see would otherwise do nothing.
+
+The extension also falls back to the placeholder on its own if frames stop
+arriving for more than about a second and a half, without the sink being
+closed. Without that a paused — or crashed — app would leave the last frame on
+screen, which looks live and is worse than an obvious placeholder.
 
 ## Auto-switch
 

@@ -30,6 +30,11 @@ final class CaptureEngine: NSObject {
     /// already mirror your self-view while sending an unmirrored picture.
     var isMirrored = false
 
+    /// When paused the session is stopped, which releases the physical camera
+    /// entirely — the indicator light goes out and other apps can claim it.
+    /// The selected device is remembered so resuming needs no reconfiguration.
+    private(set) var isPaused = false
+
     init(sink: VirtualCameraSink) {
         self.sink = sink
         super.init()
@@ -102,8 +107,17 @@ final class CaptureEngine: NSObject {
         }
     }
 
+    func setPaused(_ paused: Bool) {
+        sessionQueue.async {
+            guard self.isPaused != paused else { return }
+            self.isPaused = paused
+            log.info("capture \(paused ? "paused" : "resumed", privacy: .public)")
+            self.updateRunState()
+        }
+    }
+
     private func updateRunState() {
-        let shouldRun = currentInput != nil
+        let shouldRun = currentInput != nil && !isPaused
         if shouldRun, !session.isRunning {
             session.startRunning()
         } else if !shouldRun, session.isRunning {

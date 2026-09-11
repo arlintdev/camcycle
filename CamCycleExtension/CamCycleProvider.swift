@@ -35,6 +35,11 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
 
     private var sourceReaderCount = 0
     private var sinkFeeding = false
+    /// Host time of the last relayed frame, used to notice a feed that has
+    /// gone quiet without the sink stream being closed — a paused app, or one
+    /// that crashed. Without this the virtual camera holds the last frame
+    /// indefinitely and looks live when it is not.
+    private var lastRelayHostTime: UInt64 = 0
     private var placeholderTimer: DispatchSourceTimer?
     private var placeholderPool: CVPixelBufferPool?
     private var sequenceNumber: UInt64 = 0
@@ -141,6 +146,7 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
     func sinkDidStart() {
         queue.async {
             self.sinkFeeding = true
+            self.lastRelayHostTime = 0
             log.info("sink stream started — relaying live frames")
         }
     }
@@ -156,6 +162,7 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
     func relay(_ sampleBuffer: CMSampleBuffer) {
         queue.async {
             guard self.sourceReaderCount > 0 else { return }
+            self.lastRelayHostTime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             self.sourceStream.send(
                 sampleBuffer,
                 discontinuity: [],
@@ -174,12 +181,22 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
             repeating: 1.0 / Double(CamCycleConstants.frameRate),
             leeway: .milliseconds(2))
         timer.setEventHandler { [weak self] in
-            guard let self, !self.sinkFeeding else { return }
+            guard let self else { return }
+            guard !self.sinkFeeding || self.feedHasStalled else { return }
             self.sendPlaceholderFrame()
         }
         timer.resume()
         placeholderTimer = timer
     }
+
+    /// True when the sink is open but no frame has arrived recently.
+    private var feedHasStalled: Bool {
+        guard lastRelayHostTime != 0 else { return true }
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        return now &- lastRelayHostTime > Self.stallThresholdNanoseconds
+    }
+
+    private static let stallThresholdNanoseconds: UInt64 = 1_500_000_000
 
     private func sendPlaceholderFrame() {
         guard let pixelBuffer = makePlaceholderPixelBuffer() else { return }
@@ -254,7 +271,7 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
             "CamCycle", in: context, bounds: bounds, fontSize: 64, yOffset: 24,
             gray: 0.92)
         drawCenteredText(
-            "Open CamCycle to pick a camera", in: context, bounds: bounds, fontSize: 26,
+            "No camera is being shared", in: context, bounds: bounds, fontSize: 26,
             yOffset: -48, gray: 0.55)
 
         return pixelBuffer
