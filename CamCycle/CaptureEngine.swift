@@ -21,7 +21,12 @@ final class CaptureEngine: NSObject {
     private let sink: VirtualCameraSink
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private var scaledBufferPool: CVPixelBufferPool?
-    private var formatDescription: CMFormatDescription?
+
+    /// Sent with every frame. Built from the same constants as the format the
+    /// extension advertises, so the two are identical rather than merely
+    /// compatible; deriving it from a buffer would add a bytes-per-row
+    /// extension the advertised description does not have.
+    private lazy var formatDescription = CamCycleConstants.makeFormatDescription()
 
     private var currentInput: AVCaptureDeviceInput?
     private(set) var currentDevice: AVCaptureDevice?
@@ -42,6 +47,10 @@ final class CaptureEngine: NSObject {
         self.sink = sink
         super.init()
 
+        // Ask the camera for the format the virtual camera emits. Built-in
+        // cameras and most webcams produce 420v natively, so this avoids a
+        // BGRA conversion in AVFoundation that CoreImage would only have to
+        // undo; for a camera that cannot, AVFoundation converts on our behalf.
         output.videoSettings = [
             kCVPixelBufferPixelFormatTypeKey as String: CamCycleConstants.pixelFormat
         ]
@@ -136,21 +145,28 @@ final class CaptureEngine: NSObject {
 
     // MARK: Scaling
 
-    /// Renders `source` into a 1280x720 BGRA buffer, aspect-filled and centred,
+    /// The RGB space frames are matched into before CoreImage applies the
+    /// YCbCr matrix. BT.709 rather than sRGB: the two share primaries but not
+    /// transfer curves, and the buffer is tagged 709, so this is the one space
+    /// that makes the tag true.
+    private static let outputColorSpace = CGColorSpace(name: CGColorSpace.itur_709)
+
+    /// Renders `source` into a 1280x720 420v buffer, aspect-filled and centred,
     /// because the extension advertises exactly one format to its clients.
+    ///
+    /// CoreImage writes biplanar YCbCr directly, so there is no BGRA
+    /// intermediate. `CIImage(cvPixelBuffer:)` reads the camera's own format —
+    /// 420v or otherwise — using the buffer's attachments, so the input format
+    /// is whatever AVFoundation found cheapest to deliver.
     private func scaled(_ source: CVPixelBuffer) -> CVPixelBuffer? {
         let targetWidth = CGFloat(CamCycleConstants.frameWidth)
         let targetHeight = CGFloat(CamCycleConstants.frameHeight)
 
         if scaledBufferPool == nil {
-            let attributes: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String: CamCycleConstants.pixelFormat,
-                kCVPixelBufferWidthKey as String: Int(targetWidth),
-                kCVPixelBufferHeightKey as String: Int(targetHeight),
-                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
-            ]
             var pool: CVPixelBufferPool?
-            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &pool)
+            CVPixelBufferPoolCreate(
+                kCFAllocatorDefault, nil,
+                CamCycleConstants.pixelBufferPoolAttributes as CFDictionary, &pool)
             scaledBufferPool = pool
         }
         guard let scaledBufferPool else { return nil }
@@ -161,6 +177,12 @@ final class CaptureEngine: NSObject {
                 == kCVReturnSuccess,
             let destination
         else { return nil }
+
+        // Tagged before rendering rather than after, so nothing that looks at
+        // the buffer ever sees it untagged. CoreImage encodes BT.709 video
+        // range into a 720p 420v destination — measured: white Y=235, black
+        // Y=16, red Y=63 — which is exactly what the tag says.
+        CamCycleConstants.attachColorMetadata(to: destination)
 
         var image = CIImage(cvPixelBuffer: source)
         let extent = image.extent
@@ -183,18 +205,8 @@ final class CaptureEngine: NSObject {
             image,
             to: destination,
             bounds: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight),
-            colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+            colorSpace: Self.outputColorSpace)
         return destination
-    }
-
-    private func formatDescription(for pixelBuffer: CVPixelBuffer) -> CMFormatDescription? {
-        if let formatDescription { return formatDescription }
-        var created: CMFormatDescription?
-        CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer,
-            formatDescriptionOut: &created)
-        formatDescription = created
-        return created
     }
 }
 
@@ -209,7 +221,7 @@ extension CaptureEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard sink.state == .connected else { return }
         guard let source = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         guard let scaledBuffer = scaled(source) else { return }
-        guard let description = formatDescription(for: scaledBuffer) else { return }
+        guard let description = formatDescription else { return }
 
         let hostTime = CMClockGetTime(CMClockGetHostTimeClock())
         var timing = CMSampleTimingInfo(

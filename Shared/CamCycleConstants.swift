@@ -1,4 +1,5 @@
 import CoreMedia
+import CoreVideo
 import Foundation
 
 /// Values that the container app and the camera extension must agree on.
@@ -34,7 +35,80 @@ enum CamCycleConstants {
     static let frameWidth: Int32 = 1280
     static let frameHeight: Int32 = 720
     static let frameRate: Int32 = 30
-    static let pixelFormat: OSType = kCVPixelFormatType_32BGRA
+
+    /// NV12, video range — `420v`. BGRA would be simpler to draw into, but
+    /// Chromium's macOS capture (Chrome, Slack, Discord, every Electron app)
+    /// recognises only 420v/420f, yuvs, 2vuy and MJPEG, and a device whose
+    /// formats are all unrecognised is left out of its camera picker entirely.
+    /// 420v is also what built-in cameras and most webcams deliver natively, so
+    /// it is the cheapest format to relay as well as the most compatible.
+    static let pixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+
+    /// How every outgoing frame's YCbCr is to be read: BT.709 primaries,
+    /// transfer function and matrix, the HD video convention. Attached to each
+    /// pixel buffer so a consumer converts back to RGB with the matrix the frame
+    /// was encoded with; left untagged it would have to guess, and a 601 guess
+    /// visibly shifts reds and greens.
+    ///
+    /// Keyed by the CVImageBuffer attachment keys. CoreMedia uses the same
+    /// strings for its `kCMFormatDescriptionExtension_*` keys, which is why a
+    /// format description derived from a tagged buffer carries them across.
+    static let colorAttachments: [CFString: Any] = [
+        kCVImageBufferColorPrimariesKey: kCVImageBufferColorPrimaries_ITU_R_709_2,
+        kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_ITU_R_709_2,
+        kCVImageBufferYCbCrMatrixKey: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+    ]
+
+    /// `colorAttachments` keyed the way a `CMFormatDescription` expects, for
+    /// the format the extension advertises. The two must describe the same
+    /// thing: a consumer compares the advertised format with what arrives.
+    static let formatDescriptionExtensions: [CFString: Any] = [
+        kCMFormatDescriptionExtension_ColorPrimaries: kCMFormatDescriptionColorPrimaries_ITU_R_709_2,
+        kCMFormatDescriptionExtension_TransferFunction: kCMFormatDescriptionTransferFunction_ITU_R_709_2,
+        kCMFormatDescriptionExtension_YCbCrMatrix: kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2,
+    ]
+
+    /// The one format the virtual camera speaks, as both sides describe it: the
+    /// extension advertises this, and the app sends it with every frame. Built
+    /// in one place so the promised format and the delivered one are identical
+    /// rather than merely compatible — a description derived from a buffer
+    /// would pick up a bytes-per-row extension the advertised one lacks.
+    static func makeFormatDescription() -> CMFormatDescription? {
+        var description: CMFormatDescription?
+        CMVideoFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            codecType: pixelFormat,
+            width: frameWidth,
+            height: frameHeight,
+            extensions: formatDescriptionExtensions as CFDictionary,
+            formatDescriptionOut: &description)
+        return description
+    }
+
+    /// Attributes for a pool of frame-sized 420v buffers. Shared so the app's
+    /// scaled frames and the extension's placeholder are allocated identically;
+    /// IOSurface backing is what lets a frame cross the process boundary
+    /// without being copied.
+    static var pixelBufferPoolAttributes: [String: Any] {
+        [
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
+            kCVPixelBufferWidthKey as String: Int(frameWidth),
+            kCVPixelBufferHeightKey as String: Int(frameHeight),
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+        ]
+    }
+
+    /// `colorAttachments` bridged to CoreFoundation once. Bridging a Swift
+    /// dictionary allocates a wrapper object each time, and the app tags every
+    /// outgoing frame, so the bridge is paid here rather than thirty times a
+    /// second on the capture path.
+    private static let colorAttachmentsDictionary: CFDictionary = colorAttachments as CFDictionary
+
+    /// Tags a buffer with `colorAttachments`. `.shouldPropagate` so the tags
+    /// follow the frame into whatever CoreMedia derives from it.
+    static func attachColorMetadata(to buffer: CVPixelBuffer) {
+        CVBufferSetAttachments(buffer, colorAttachmentsDictionary, .shouldPropagate)
+    }
 
     static var frameDuration: CMTime {
         CMTime(value: 1, timescale: frameRate)

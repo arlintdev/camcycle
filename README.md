@@ -125,10 +125,22 @@ physical camera ──► CamCycle.app ──► sink stream ──► CamCycleE
   and a *sink* stream that acts as a private inbox. It relays sink to source,
   and draws a placeholder card whenever nothing is feeding it.
 - **CamCycle.app** captures the selected camera, scales each frame to 1280×720
-  BGRA, and enqueues it on the sink stream.
+  NV12 (`420v`, BT.709 video range), and enqueues it on the sink stream.
 
 Switching cameras is just swapping the `AVCaptureSession` input, so the
 extension needs no control channel at all — it only ever sees video.
+
+### Why NV12
+
+The virtual camera advertises exactly one format, 1280×720 `420v` at 30 fps —
+NV12, video range, tagged BT.709. It used to be BGRA, which is simpler to draw
+into, but Chromium's macOS capture recognises only `420v`/`420f`, `yuvs`,
+`2vuy` and MJPEG, and a device whose formats it does not recognise never
+appears in its camera picker. That is Chrome, Slack, Discord and every other
+Electron app. Real cameras expose `420v`, so it is also the format the app
+asks the physical camera for, and CoreImage scales straight into it with no
+BGRA step. The extension's placeholder card is drawn once with CoreGraphics
+and converted to NV12 with vImage, then reused.
 
 ### Guarding the sink
 
@@ -193,6 +205,10 @@ something under `CamCycleExtension/` or `Shared/` changes:
 - Conversely, the app offers **Update** whenever the bundled extension is newer
   than the installed one. If the extension inherited the app's version, every
   app-only release would demand a pointless extension reinstall.
+
+The switch from BGRA to NV12 is an example of a release that changes both: the
+extension's advertised format moved, so it went from 1.6 to 1.7 and the app
+from 1.7 to 1.8. A change to the menu alone would have moved only the app.
 
 ### Reconnecting after an extension update
 

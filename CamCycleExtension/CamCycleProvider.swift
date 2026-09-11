@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import CoreMedia
 import CoreText
@@ -42,18 +43,16 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
     private var lastRelayHostTime: UInt64 = 0
     private var placeholderTimer: DispatchSourceTimer?
     private var placeholderPool: CVPixelBufferPool?
+    /// Rendered once and re-sent every tick: the card is static, and the
+    /// RGB-to-NV12 conversion is not worth repeating thirty times a second.
+    private var placeholderPixelBuffer: CVPixelBuffer?
     private var sequenceNumber: UInt64 = 0
 
     override init() {
-        var description: CMFormatDescription?
-        CMVideoFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault,
-            codecType: CamCycleConstants.pixelFormat,
-            width: CamCycleConstants.frameWidth,
-            height: CamCycleConstants.frameHeight,
-            extensions: nil,
-            formatDescriptionOut: &description)
-        guard let description else {
+        // The same description the app sends with each frame, colour
+        // extensions included: a consumer that compares the format it was
+        // promised with the one that arrives must find no gap.
+        guard let description = CamCycleConstants.makeFormatDescription() else {
             fatalError("CamCycle: unable to create the video format description")
         }
         formatDescription = description
@@ -199,7 +198,7 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
     private static let stallThresholdNanoseconds: UInt64 = 1_500_000_000
 
     private func sendPlaceholderFrame() {
-        guard let pixelBuffer = makePlaceholderPixelBuffer() else { return }
+        guard let pixelBuffer = placeholderBuffer() else { return }
 
         let hostTime = CMClockGetTime(CMClockGetHostTimeClock())
         var timing = CMSampleTimingInfo(
@@ -223,17 +222,19 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
             hostTimeInNanoseconds: UInt64(hostTime.seconds * Double(NSEC_PER_SEC)))
     }
 
-    private func makePlaceholderPixelBuffer() -> CVPixelBuffer? {
+    /// The placeholder card as a 420v buffer, built on first use and kept.
+    ///
+    /// The buffer still comes from a pool so it is IOSurface-backed and can be
+    /// handed to consumers without a copy; it is never written again after
+    /// this, so sharing the one instance across every frame is safe.
+    private func placeholderBuffer() -> CVPixelBuffer? {
+        if let placeholderPixelBuffer { return placeholderPixelBuffer }
+
         if placeholderPool == nil {
-            let attributes: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String: CamCycleConstants.pixelFormat,
-                kCVPixelBufferWidthKey as String: Int(CamCycleConstants.frameWidth),
-                kCVPixelBufferHeightKey as String: Int(CamCycleConstants.frameHeight),
-                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
-            ]
             var pool: CVPixelBufferPool?
             CVPixelBufferPoolCreate(
-                kCFAllocatorDefault, nil, attributes as CFDictionary, &pool)
+                kCFAllocatorDefault, nil,
+                CamCycleConstants.pixelBufferPoolAttributes as CFDictionary, &pool)
             placeholderPool = pool
         }
         guard let placeholderPool else { return nil }
@@ -245,36 +246,108 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
             let pixelBuffer
         else { return nil }
 
+        guard var card = drawPlaceholderCard(), writeNV12(&card, into: pixelBuffer) else {
+            log.error("could not render the placeholder card")
+            return nil
+        }
+        // The same tags as the app's frames, so the advertised format
+        // description — which carries them as extensions — matches this
+        // buffer too, and a consumer sees no change when the feed drops.
+        CamCycleConstants.attachColorMetadata(to: pixelBuffer)
+        placeholderPixelBuffer = pixelBuffer
+        return pixelBuffer
+    }
+
+    /// Draws the card as 8-bit ARGB in memory order, the layout vImage's
+    /// converter consumes with no channel permutation. CoreGraphics cannot
+    /// draw into YCbCr, so the card passes through RGB once; being static, once
+    /// is all it ever needs. Device RGB, unmatched: the card is neutral greys,
+    /// which every RGB space encodes alike closely enough for a placeholder.
+    private func drawPlaceholderCard() -> [UInt8]? {
+        let width = Int(CamCycleConstants.frameWidth)
+        let height = Int(CamCycleConstants.frameHeight)
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+
+        let drawn = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard
+                let context = CGContext(
+                    data: raw.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: bytesPerRow,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
+                        | CGBitmapInfo.byteOrder32Big.rawValue)
+            else { return false }
+
+            let bounds = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
+            context.setFillColor(CGColor(red: 0.07, green: 0.07, blue: 0.08, alpha: 1))
+            context.fill(bounds)
+
+            drawCenteredText(
+                "CamCycle", in: context, bounds: bounds, fontSize: 64, yOffset: 24,
+                gray: 0.92)
+            drawCenteredText(
+                "No camera is being shared", in: context, bounds: bounds, fontSize: 26,
+                yOffset: -48, gray: 0.55)
+            return true
+        }
+        return drawn ? pixels : nil
+    }
+
+    /// Converts the ARGB card into `pixelBuffer`'s two NV12 planes.
+    ///
+    /// BT.709 and video range (Y 16–235, CbCr 16–240) are spelled out rather
+    /// than left to a default because they are what `420v` and the colour
+    /// attachments promise; the live frames use the same encoding, so a
+    /// consumer applying one matrix sees the card and the video alike.
+    private func writeNV12(_ argb: inout [UInt8], into pixelBuffer: CVPixelBuffer) -> Bool {
+        var pixelRange = vImage_YpCbCrPixelRange(
+            Yp_bias: 16, CbCr_bias: 128, YpRangeMax: 235, CbCrRangeMax: 240,
+            YpMax: 235, YpMin: 16, CbCrMax: 240, CbCrMin: 16)
+        var conversion = vImage_ARGBToYpCbCr()
+        guard
+            vImageConvert_ARGBToYpCbCr_GenerateConversion(
+                kvImage_ARGBToYpCbCrMatrix_ITU_R_709_2, &pixelRange, &conversion,
+                kvImageARGB8888, kvImage420Yp8_CbCr8, vImage_Flags(kvImageNoFlags))
+                == kvImageNoError
+        else { return false }
+
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
 
         guard
-            let context = CGContext(
-                data: CVPixelBufferGetBaseAddress(pixelBuffer),
-                width: CVPixelBufferGetWidth(pixelBuffer),
-                height: CVPixelBufferGetHeight(pixelBuffer),
-                bitsPerComponent: 8,
-                bytesPerRow: CVPixelBufferGetBytesPerRow(pixelBuffer),
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue
-                    | CGBitmapInfo.byteOrder32Little.rawValue)
-        else { return nil }
+            let lumaBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0),
+            let chromaBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 1)
+        else { return false }
 
-        let bounds = CGRect(
-            x: 0, y: 0,
-            width: CGFloat(CamCycleConstants.frameWidth),
-            height: CGFloat(CamCycleConstants.frameHeight))
-        context.setFillColor(CGColor(red: 0.07, green: 0.07, blue: 0.08, alpha: 1))
-        context.fill(bounds)
+        var luma = vImage_Buffer(
+            data: lumaBase,
+            height: vImagePixelCount(CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)),
+            width: vImagePixelCount(CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)),
+            rowBytes: CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0))
+        var chroma = vImage_Buffer(
+            data: chromaBase,
+            height: vImagePixelCount(CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)),
+            width: vImagePixelCount(CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)),
+            rowBytes: CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1))
 
-        drawCenteredText(
-            "CamCycle", in: context, bounds: bounds, fontSize: 64, yOffset: 24,
-            gray: 0.92)
-        drawCenteredText(
-            "No camera is being shared", in: context, bounds: bounds, fontSize: 26,
-            yOffset: -48, gray: 0.55)
-
-        return pixelBuffer
+        let width = Int(CamCycleConstants.frameWidth)
+        let height = Int(CamCycleConstants.frameHeight)
+        return argb.withUnsafeMutableBytes { raw -> Bool in
+            var source = vImage_Buffer(
+                data: raw.baseAddress,
+                height: vImagePixelCount(height),
+                width: vImagePixelCount(width),
+                rowBytes: width * 4)
+            // The card is already A, R, G, B in memory; the identity map says so.
+            let permuteMap: [UInt8] = [0, 1, 2, 3]
+            return vImageConvert_ARGB8888To420Yp8_CbCr8(
+                &source, &luma, &chroma, &conversion, permuteMap, vImage_Flags(kvImageNoFlags))
+                == kvImageNoError
+        }
     }
 
     private func drawCenteredText(
