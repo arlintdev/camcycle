@@ -18,6 +18,10 @@ reconfiguration.
 | `⌃⌘0` | Cycle to the next camera |
 | `⌃⌘A` | Start or stop auto-switching |
 | `⌃⌘P` | Pause sharing — release every camera |
+| `⌘,` | Open the CamCycle settings window |
+
+The `⌃⌘` shortcuts are global. `⌘,` is the settings item's shortcut in the
+menu, and works from the keyboard whenever a CamCycle window is in front.
 
 ## Install
 
@@ -33,8 +37,27 @@ Requires macOS 14 or later, Apple silicon or Intel.
    to see the real state.
 5. Pick **CamCycle** as the camera in whatever app you use.
 
-The menu's top line tells you where things stand: *not installed*, *installed
-but not receiving video*, or *feeding "CamCycle" from …*.
+The menu's top line tells you where things stand, and it asks `sysextd` rather
+than guessing from whether the virtual camera is visible — so it is right during
+a reinstall and while approval is pending too: *not installed*, *approve
+CamCycle in System Settings*, *installed but not receiving video*, *feeding
+"CamCycle" from …*, *paused*, *turned off in System Settings*, or *removed when
+you restart the Mac*. When the copy macOS is running is older than the one
+inside the app — after updating the app, say — the install item becomes
+**Update Camera Extension to 1.5…** and the settings window names both versions.
+
+## Settings window
+
+**CamCycle Settings…** (`⌘,`) in the menu opens a settings window with the same
+controls as the menu, plus the detail the menu has no room for: the installed
+and bundled extension versions with Install / Update / Reinstall / Remove
+buttons and a shortcut to the Camera Extensions pane of System Settings, the
+camera-permission state, the camera list with each one's shortcut and rotation
+membership, the auto-switch interval, pause and mirror, the full shortcut
+table, the *Shortcuts Work in Games* switch with a link to Accessibility
+settings, and *Open at Login*. The menu and the window read the same model, so
+they always agree; there is only ever one window, and reopening it brings the
+existing one forward.
 
 ## Pausing
 
@@ -73,9 +96,9 @@ shortcut to CamCycle. Two ways around it:
 
 - **Set the game to borderless window mode.** The shortcuts start working with
   no extra permission. Try this first.
-- **Turn on "Shortcuts Work in Games"** in the menu. CamCycle then watches for
-  the keystrokes directly with an event tap, which sees them before the game
-  does.
+- **Turn on "Shortcuts Work in Games"** in the menu or the settings window.
+  CamCycle then watches for the keystrokes directly with an event tap, which
+  sees them before the game does.
 
 The second option needs **Accessibility** access, and that grant is broad: an
 app with it can see everything you type, in every app, including passwords.
@@ -175,7 +198,12 @@ the error surfaced to the app is generic. Go there first.
 
 | Path | What it is |
 | --- | --- |
-| `CamCycle/AppDelegate.swift` | Status item, menu, wiring |
+| `CamCycle/AppDelegate.swift` | Status item and menu, built from the model |
+| `CamCycle/AppModel.swift` | The one source of truth: owns every component, publishes state, takes intents |
+| `CamCycle/SettingsView.swift` | The settings window's SwiftUI form |
+| `CamCycle/SettingsWindowController.swift` | Hosts the single settings window from AppKit |
+| `CamCycle/Dialogs.swift` | Alerts the menu and window share |
+| `CamCycle/SystemSettingsPane.swift` | Deep links into System Settings |
 | `CamCycle/CameraCatalog.swift` | Device discovery, selection, rotation membership |
 | `CamCycle/CaptureEngine.swift` | Capture, scale, mirror |
 | `CamCycle/VirtualCameraSink.swift` | CoreMediaIO client for the sink stream |
@@ -183,6 +211,7 @@ the error surfaced to the app is generic. Go there first.
 | `CamCycle/GameModeHotKeys.swift` | Event tap fallback for full-screen games |
 | `CamCycle/AutoSwitcher.swift` | Timed rotation between the enabled cameras |
 | `CamCycle/SystemExtensionManager.swift` | Install / remove the extension |
+| `CamCycle/ExtensionStatusMonitor.swift` | Asks `sysextd` what is installed, approved or pending, and whether it is out of date |
 | `CamCycleExtension/` | The virtual camera itself |
 | `Shared/` | Constants both targets compile |
 

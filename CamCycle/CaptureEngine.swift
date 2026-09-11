@@ -33,7 +33,10 @@ final class CaptureEngine: NSObject {
     /// When paused the session is stopped, which releases the physical camera
     /// entirely — the indicator light goes out and other apps can claim it.
     /// The selected device is remembered so resuming needs no reconfiguration.
-    private(set) var isPaused = false
+    ///
+    /// Private because it is only ever touched on the session queue; the value
+    /// the UI shows is `AppModel.isPaused`, which drives this.
+    private var isPaused = false
 
     init(sink: VirtualCameraSink) {
         self.sink = sink

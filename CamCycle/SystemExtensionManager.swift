@@ -67,7 +67,11 @@ extension SystemExtensionManager: OSSystemExtensionRequestDelegate {
             log.info("extension request completed")
             status = .idle
         case .willCompleteAfterReboot:
-            status = .failed("Finishes after you restart the Mac")
+            // Not a failure: sysextd already records the copy as pending
+            // removal or replacement, and the status monitor reads that back
+            // in words the user can act on.
+            log.info("extension request finishes after reboot")
+            status = .idle
         @unknown default:
             status = .idle
         }

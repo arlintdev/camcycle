@@ -1,36 +1,23 @@
 import AVFoundation
 import AppKit
 import Combine
-import ServiceManagement
-import SwiftUI
 
-/// Owns the menu bar item and wires the catalog, capture engine, hotkeys and
-/// system extension together.
+/// Owns the menu bar item and the settings window; everything else is the
+/// model's.
+///
+/// The menu is rebuilt from `AppModel` whenever the model changes, so it can
+/// never show something the settings window would not.
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
-    private let catalog = CameraCatalog()
-    private let sink = VirtualCameraSink()
-    private lazy var capture = CaptureEngine(sink: sink)
-    private let extensionManager = SystemExtensionManager()
-    private lazy var autoSwitcher = AutoSwitcher { [weak self] in
-        self?.catalog.selectNextInRotation()
-    }
-
-    private var hotKeys: HotKeyManager?
-    private var gameModeHotKeys: GameModeHotKeys?
+    private let model = AppModel()
     private var statusItem: NSStatusItem!
+    private lazy var settingsWindow = SettingsWindowController(model: model)
     private var cancellables: Set<AnyCancellable> = []
-    private var cameraAccessGranted = false
-    private var rotationWasRunningBeforePause = false
-
-    private static let mirrorDefaultsKey = "MirrorOutgoingImage"
-    private static let gameModeDefaultsKey = "ShortcutsWorkInGames"
+    private var keyEquivalentMonitor: Any?
 
     // MARK: Lifecycle
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        capture.isMirrored = UserDefaults.standard.bool(forKey: Self.mirrorDefaultsKey)
-
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = NSImage(
             systemSymbolName: "arrow.triangle.2.circlepath.camera",
@@ -38,51 +25,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? NSImage(systemSymbolName: "video.fill", accessibilityDescription: "CamCycle")
         statusItem.button?.image?.isTemplate = true
 
-        catalog.onSelectionChange = { [weak self] device in
-            self?.capture.use(device)
-            self?.rebuildMenu()
-        }
-
-        sink.onStateChange = { [weak self] _ in self?.rebuildMenu() }
-        sink.start()
-
-        catalog.$cameras
+        // `objectWillChange` fires before the value lands; hopping through the
+        // run loop means the rebuild reads the value after.
+        model.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.rebuildMenu() }
             .store(in: &cancellables)
 
-        extensionManager.$status
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.rebuildMenu() }
-            .store(in: &cancellables)
-
-        autoSwitcher.onChange = { [weak self] in self?.rebuildMenu() }
-
-        hotKeys = HotKeyManager(perform: hotKeyHandler)
-        gameModeHotKeys = GameModeHotKeys(perform: hotKeyHandler)
-        if UserDefaults.standard.bool(forKey: Self.gameModeDefaultsKey) {
-            enableGameMode()
-        }
-
-        autoSwitcher.restoreIfPreviouslyRunning()
-
-        capture.requestAccess { [weak self] granted in
-            guard let self else { return }
-            self.cameraAccessGranted = granted
-            if granted {
-                self.catalog.refresh()
-                self.capture.use(self.catalog.selected)
-            }
-            self.rebuildMenu()
-        }
-
+        installKeyEquivalentMonitor()
+        model.start()
         rebuildMenu()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        autoSwitcher.stop()
-        capture.stop()
-        sink.stop()
+        model.stop()
+    }
+
+    /// With no main menu of its own, an `LSUIElement` app has nowhere to hang
+    /// `⌘,` and `⌘W`. SwiftUI's stand-in menu would answer `⌘,` by opening its
+    /// empty `Settings` scene, so both are handled here before dispatch.
+    private func installKeyEquivalentMonitor() {
+        keyEquivalentMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // Caps Lock, fn and the keypad flag ride along on every key event
+            // without being part of the shortcut; menus ignore them and so
+            // must this, or the event falls through to SwiftUI's menu.
+            let modifiers = event.modifierFlags
+                .intersection(.deviceIndependentFlagsMask)
+                .subtracting([.capsLock, .numericPad, .function])
+            guard modifiers == .command else {
+                return event
+            }
+            // Caps Lock also upper-cases the character, unlike Shift, which
+            // `charactersIgnoringModifiers` strips.
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case ",":
+                self?.showSettings()
+                return nil
+            case "w":
+                guard let window = NSApp.keyWindow else { return event }
+                window.performClose(nil)
+                return nil
+            default:
+                return event
+            }
+        }
     }
 
     // MARK: Menu
@@ -91,9 +77,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
-        menu.addItem(header(statusHeadline))
+        menu.addItem(header(model.statusHeadline))
 
-        if !cameraAccessGranted {
+        if !model.cameraAccessGranted {
             let item = NSMenuItem(
                 title: "Grant Camera Access…", action: #selector(openCameraPrivacySettings),
                 keyEquivalent: "")
@@ -104,10 +90,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(header("Cameras"))
 
-        if catalog.cameras.isEmpty {
+        if model.cameras.isEmpty {
             menu.addItem(disabled("No cameras found"))
         } else {
-            for (offset, device) in catalog.cameras.enumerated() {
+            for (offset, device) in model.cameras.enumerated() {
                 let position = offset + 1
                 let item = NSMenuItem(
                     title: device.localizedName, action: #selector(selectCamera(_:)),
@@ -115,8 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 item.keyEquivalentModifierMask = [.command, .control]
                 item.target = self
                 item.tag = position
-                item.state =
-                    device.uniqueID == catalog.selected?.uniqueID ? .on : .off
+                item.state = model.isSelected(device) ? .on : .off
                 menu.addItem(item)
             }
 
@@ -131,8 +116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
 
         let pause = NSMenuItem(
-            title: capture.isPaused ? "Resume Sharing" : "Pause Sharing",
-            action: #selector(togglePauseFromMenu), keyEquivalent: "p")
+            title: model.isPaused ? "Resume Sharing" : "Pause Sharing",
+            action: #selector(togglePause), keyEquivalent: "p")
         pause.keyEquivalentModifierMask = [.command, .control]
         pause.target = self
         pause.toolTip =
@@ -144,39 +129,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let mirror = NSMenuItem(
             title: "Mirror Image", action: #selector(toggleMirror), keyEquivalent: "")
         mirror.target = self
-        mirror.state = capture.isMirrored ? .on : .off
+        mirror.state = model.isMirrored ? .on : .off
         menu.addItem(mirror)
 
         menu.addItem(.separator())
 
         let install = NSMenuItem(
-            title: sink.state == .notFound
-                ? "Install Camera Extension…" : "Reinstall Camera Extension…",
-            action: #selector(installExtension), keyEquivalent: "")
+            title: model.extensionAction.title, action: #selector(installExtension),
+            keyEquivalent: "")
         install.target = self
+        install.isEnabled = !model.isExtensionBusy
         menu.addItem(install)
 
-        // Always offered: the extension can be installed but not yet feeding,
-        // and that is exactly when removing and reinstalling is useful.
         let remove = NSMenuItem(
             title: "Remove Camera Extension…", action: #selector(uninstallExtension),
             keyEquivalent: "")
         remove.target = self
+        remove.isEnabled = model.canRemoveExtension
         menu.addItem(remove)
+
+        if model.extensionStatus == .awaitingApproval {
+            let approve = NSMenuItem(
+                title: "Open Camera Extensions Settings…",
+                action: #selector(openCameraExtensionsSettings), keyEquivalent: "")
+            approve.target = self
+            menu.addItem(approve)
+        }
 
         let gameMode = NSMenuItem(
             title: "Shortcuts Work in Games", action: #selector(toggleGameMode), keyEquivalent: "")
         gameMode.target = self
-        gameMode.state = (gameModeHotKeys?.isRunning ?? false) ? .on : .off
+        gameMode.state = model.isGameModeEnabled ? .on : .off
         menu.addItem(gameMode)
 
         let launch = NSMenuItem(
             title: "Open at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         launch.target = self
-        launch.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        launch.state = model.isOpenAtLoginEnabled ? .on : .off
         menu.addItem(launch)
 
         menu.addItem(.separator())
+
+        let settings = NSMenuItem(
+            title: "CamCycle Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.keyEquivalentModifierMask = [.command]
+        settings.target = self
+        menu.addItem(settings)
+
         let quit = NSMenuItem(title: "Quit CamCycle", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
@@ -184,70 +183,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
     }
 
-    private var statusHeadline: String {
-        switch extensionManager.status {
-        case .working(let message):
-            return message
-        case .needsApproval:
-            return "Approve CamCycle in System Settings ▸ General ▸ Login Items"
-        case .failed(let message):
-            return "Extension error: \(message)"
-        case .idle:
-            switch sink.state {
-            case .connected:
-                if capture.isPaused { return "Paused — no camera in use" }
-                let name = catalog.selected?.localizedName ?? "no camera"
-                return "Feeding “CamCycle” from \(name)"
-            case .deviceOnly:
-                return "Camera extension installed, but not receiving video"
-            case .notFound:
-                return "Camera extension not installed"
-            }
-        }
-    }
-
     /// "Auto-Switch" with the interval choices and which cameras take part.
     private func autoSwitchItem() -> NSMenuItem {
         let item = NSMenuItem(
-            title: autoSwitcher.isRunning
-                ? "Auto-Switch: \(AutoSwitcher.label(for: autoSwitcher.interval))"
+            title: model.isAutoSwitching
+                ? "Auto-Switch: \(AutoSwitcher.label(for: model.autoSwitchInterval))"
                 : "Auto-Switch: Off",
             action: nil, keyEquivalent: "")
 
         let submenu = NSMenu()
         submenu.autoenablesItems = false
 
+        // The global ⌃⌘A toggles, so it is shown beside whichever item does what
+        // the toggle would do right now: "Off" while running, the current
+        // interval while stopped. Pinning it to "Off" would advertise the
+        // opposite of the key's effect half the time.
         let off = NSMenuItem(
-            title: "Off", action: #selector(stopAutoSwitch), keyEquivalent: "a")
+            title: "Off", action: #selector(stopAutoSwitch),
+            keyEquivalent: model.isAutoSwitching ? "a" : "")
         off.keyEquivalentModifierMask = [.command, .control]
         off.target = self
-        off.state = autoSwitcher.isRunning ? .off : .on
+        off.state = model.isAutoSwitching ? .off : .on
         submenu.addItem(off)
         submenu.addItem(.separator())
 
         for interval in AutoSwitcher.intervals {
+            let isCurrent = model.autoSwitchInterval == interval
             let choice = NSMenuItem(
                 title: AutoSwitcher.label(for: interval), action: #selector(setAutoSwitchInterval(_:)),
-                keyEquivalent: "")
+                keyEquivalent: !model.isAutoSwitching && isCurrent ? "a" : "")
+            choice.keyEquivalentModifierMask = [.command, .control]
             choice.target = self
             choice.representedObject = interval
-            choice.state = autoSwitcher.isRunning && autoSwitcher.interval == interval ? .on : .off
+            choice.state = model.isAutoSwitching && isCurrent ? .on : .off
             submenu.addItem(choice)
         }
 
         submenu.addItem(.separator())
         submenu.addItem(header("Cameras in Rotation"))
 
-        if catalog.cameras.isEmpty {
+        if model.cameras.isEmpty {
             submenu.addItem(disabled("No cameras found"))
         } else {
-            for device in catalog.cameras {
+            for device in model.cameras {
                 let member = NSMenuItem(
                     title: device.localizedName, action: #selector(toggleRotationMembership(_:)),
                     keyEquivalent: "")
                 member.target = self
                 member.representedObject = device.uniqueID
-                member.state = catalog.isInRotation(device) ? .on : .off
+                member.state = model.isInRotation(device) ? .on : .off
                 submenu.addItem(member)
             }
         }
@@ -277,173 +261,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Actions
 
     @objc private func selectCamera(_ sender: NSMenuItem) {
-        if capture.isPaused { togglePause() }
-        catalog.select(index: sender.tag)
+        model.selectCamera(at: sender.tag)
     }
 
     @objc private func cycleCamera() {
-        catalog.selectNext()
+        model.cycle()
     }
 
-    @objc private func togglePauseFromMenu() {
-        togglePause()
-    }
-
-    /// Releases the cameras, or takes them back.
-    ///
-    /// A running rotation is suspended rather than cancelled, so resuming puts
-    /// things back exactly as they were.
-    private func togglePause() {
-        let pausing = !capture.isPaused
-
-        if pausing {
-            rotationWasRunningBeforePause = autoSwitcher.isRunning
-            if autoSwitcher.isRunning { autoSwitcher.stop() }
-        } else if rotationWasRunningBeforePause {
-            autoSwitcher.start()
-            rotationWasRunningBeforePause = false
-        }
-
-        capture.setPaused(pausing)
-
-        // `setPaused` hops to the session queue, so give it a moment before the
-        // menu reads the new value back.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            self?.rebuildMenu()
-        }
+    @objc private func togglePause() {
+        model.togglePause()
     }
 
     @objc private func stopAutoSwitch() {
-        autoSwitcher.stop()
+        model.setAutoSwitch(enabled: false)
     }
 
     @objc private func setAutoSwitchInterval(_ sender: NSMenuItem) {
         guard let interval = sender.representedObject as? TimeInterval else { return }
-        autoSwitcher.setInterval(interval)
-        if !autoSwitcher.isRunning { autoSwitcher.start() }
+        model.startAutoSwitch(every: interval)
     }
 
     @objc private func toggleRotationMembership(_ sender: NSMenuItem) {
         guard let uniqueID = sender.representedObject as? String,
-            let device = catalog.cameras.first(where: { $0.uniqueID == uniqueID })
+            let device = model.cameras.first(where: { $0.uniqueID == uniqueID })
         else { return }
-        catalog.setRotation(!catalog.isInRotation(device), for: device)
-        rebuildMenu()
+        model.setRotation(!model.isInRotation(device), for: device)
     }
 
-    /// Full-screen games capture the keyboard, so the Carbon hot keys never
-    /// reach us there. An event tap does, but needs Accessibility, so this
-    /// stays off until the user asks for it.
     @objc private func toggleGameMode() {
-        if gameModeHotKeys?.isRunning == true {
-            gameModeHotKeys?.stop()
-            hotKeys = HotKeyManager(perform: hotKeyHandler)
-            UserDefaults.standard.set(false, forKey: Self.gameModeDefaultsKey)
-            rebuildMenu()
-            return
-        }
-
-        guard GameModeHotKeys.hasAccessibilityPermission else {
-            GameModeHotKeys.requestAccessibilityPermission()
-            let alert = NSAlert()
-            alert.messageText = "CamCycle needs Accessibility access"
-            alert.informativeText =
-                "Full-screen games take over the keyboard, so the normal shortcuts never "
-                + "reach CamCycle. Watching for them directly requires Accessibility "
-                + "access, which lets CamCycle see keystrokes.\n\n"
-                + "Turn CamCycle on in System Settings \u{25B8} Privacy & Security \u{25B8} "
-                + "Accessibility, then choose this menu item again.\n\n"
-                + "If you would rather not grant that, set the game to Borderless window "
-                + "mode instead \u{2014} the shortcuts work in that mode with no extra "
-                + "permission."
-            alert.alertStyle = .informational
-            alert.addButton(withTitle: "OK")
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
-            return
-        }
-
-        enableGameMode()
-        rebuildMenu()
-    }
-
-    private func enableGameMode() {
-        // Only one mechanism may own the combinations at a time.
-        hotKeys?.unregisterAll()
-        hotKeys = nil
-
-        guard gameModeHotKeys?.start() == true else {
-            hotKeys = HotKeyManager(perform: hotKeyHandler)
-            UserDefaults.standard.set(false, forKey: Self.gameModeDefaultsKey)
-            return
-        }
-        UserDefaults.standard.set(true, forKey: Self.gameModeDefaultsKey)
-    }
-
-    /// Shared by both shortcut mechanisms so their behaviour cannot diverge.
-    private var hotKeyHandler: (HotKeyManager.Action) -> Void {
-        { [weak self] action in
-            guard let self else { return }
-            switch action {
-            case .select(let index):
-                // An explicit choice should stick, not be overwritten a moment
-                // later by the rotation. Choosing a camera while paused means
-                // you want that camera, so it also resumes.
-                if self.autoSwitcher.isRunning { self.autoSwitcher.stop() }
-                if self.capture.isPaused { self.togglePause() }
-                self.catalog.select(index: index)
-            case .cycleNext:
-                self.catalog.selectNext()
-            case .toggleAutoSwitch:
-                self.autoSwitcher.toggle()
-            case .togglePause:
-                self.togglePause()
-            }
+        if model.setGameMode(!model.isGameModeEnabled) == .needsAccessibilityPermission {
+            Dialogs.explainAccessibilityRequirement()
         }
     }
 
     @objc private func toggleMirror() {
-        capture.isMirrored.toggle()
-        UserDefaults.standard.set(capture.isMirrored, forKey: Self.mirrorDefaultsKey)
-        rebuildMenu()
+        model.toggleMirror()
     }
 
     @objc private func installExtension() {
-        extensionManager.install()
+        model.installExtension()
     }
 
     @objc private func uninstallExtension() {
-        let alert = NSAlert()
-        alert.messageText = "Remove the CamCycle camera extension?"
-        alert.informativeText =
-            "Apps will stop seeing “CamCycle” as a camera until you install it again."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Remove")
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        extensionManager.uninstall()
+        guard Dialogs.confirmRemovingExtension() else { return }
+        model.removeExtension()
     }
 
     @objc private func toggleLaunchAtLogin() {
         do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
+            try model.setOpenAtLogin(!model.isOpenAtLoginEnabled)
         } catch {
-            NSAlert(error: error).runModal()
+            Dialogs.show(error)
         }
-        rebuildMenu()
     }
 
     @objc private func openCameraPrivacySettings() {
-        guard
-            let url = URL(
-                string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
-        else { return }
-        NSWorkspace.shared.open(url)
+        SystemSettingsPane.openCameraPrivacy()
+    }
+
+    @objc private func openCameraExtensionsSettings() {
+        SystemSettingsPane.openCameraExtensions()
+    }
+
+    @objc private func showSettings() {
+        settingsWindow.show()
     }
 
     @objc private func quit() {
