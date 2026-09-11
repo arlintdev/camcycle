@@ -1,9 +1,8 @@
-.DS_Store
-build/
-DerivedData/
-*.xcuserstate
-xcuserdata/
-*.xcarchive
 *.dmg
+*.xcarchive
+*.xcuserstate
+.DS_Store
+DerivedData/
+build/
 tasks/
-tasks/
+xcuserdata/
