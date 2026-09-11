@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!--
+	  The CMIO category validates that CMIOExtensionMachServiceName is prefixed
+	  by one of these groups. Nothing is actually shared through the container —
+	  frames travel over the sink stream — but without the group the extension
+	  is rejected with "invalid mach service name".
+	-->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>$(TeamIdentifierPrefix)dev.arlint.CamCycle</string>
+	</array>
+</dict>
+</plist>

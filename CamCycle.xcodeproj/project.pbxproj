@@ -1,0 +1,441 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B000000F000000000000001 /* GameModeHotKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000013000000000000001 /* GameModeHotKeys.swift */; };
+		B000000E000000000000001 /* AutoSwitcher.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000012000000000000001 /* AutoSwitcher.swift */; };
+		B0000001000000000000001 /* CamCycleApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000001000000000000001 /* CamCycleApp.swift */; };
+		B0000002000000000000001 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000002000000000000001 /* AppDelegate.swift */; };
+		B0000003000000000000001 /* CameraCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000003000000000000001 /* CameraCatalog.swift */; };
+		B0000004000000000000001 /* CaptureEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000004000000000000001 /* CaptureEngine.swift */; };
+		B0000005000000000000001 /* VirtualCameraSink.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000005000000000000001 /* VirtualCameraSink.swift */; };
+		B0000006000000000000001 /* HotKeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000006000000000000001 /* HotKeyManager.swift */; };
+		B0000007000000000000001 /* SystemExtensionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000007000000000000001 /* SystemExtensionManager.swift */; };
+		B0000008000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A0000008000000000000001 /* Assets.xcassets */; };
+		B0000009000000000000001 /* CamCycleConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000B000000000000001 /* CamCycleConstants.swift */; };
+		B000000A000000000000001 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000C000000000000001 /* main.swift */; };
+		B000000B000000000000001 /* CamCycleProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000D000000000000001 /* CamCycleProvider.swift */; };
+		B000000C000000000000001 /* CamCycleConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000B000000000000001 /* CamCycleConstants.swift */; };
+		B000000D000000000000001 /* CamCycleExtension.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = A0000011000000000000001 /* dev.arlint.CamCycle.Extension.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		G0000002000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = G0000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D0000002000000000000001;
+			remoteInfo = CamCycleExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		E0000004000000000000001 /* Embed System Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Library/SystemExtensions";
+			dstSubfolderSpec = 16;
+			files = (
+				B000000D000000000000001 /* CamCycleExtension.systemextension in Embed System Extensions */,
+			);
+			name = "Embed System Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		A0000001000000000000001 /* CamCycleApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CamCycleApp.swift; sourceTree = "<group>"; };
+		A0000002000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		A0000003000000000000001 /* CameraCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraCatalog.swift; sourceTree = "<group>"; };
+		A0000004000000000000001 /* CaptureEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureEngine.swift; sourceTree = "<group>"; };
+		A0000005000000000000001 /* VirtualCameraSink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VirtualCameraSink.swift; sourceTree = "<group>"; };
+		A0000006000000000000001 /* HotKeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotKeyManager.swift; sourceTree = "<group>"; };
+		A0000007000000000000001 /* SystemExtensionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemExtensionManager.swift; sourceTree = "<group>"; };
+		A0000013000000000000001 /* GameModeHotKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameModeHotKeys.swift; sourceTree = "<group>"; };
+		A0000012000000000000001 /* AutoSwitcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoSwitcher.swift; sourceTree = "<group>"; };
+		A0000008000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A0000009000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A000000A000000000000001 /* CamCycle.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CamCycle.entitlements; sourceTree = "<group>"; };
+		A000000B000000000000001 /* CamCycleConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CamCycleConstants.swift; sourceTree = "<group>"; };
+		A000000C000000000000001 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		A000000D000000000000001 /* CamCycleProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CamCycleProvider.swift; sourceTree = "<group>"; };
+		A000000E000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A000000F000000000000001 /* CamCycleExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CamCycleExtension.entitlements; sourceTree = "<group>"; };
+		A0000010000000000000001 /* CamCycle.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CamCycle.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A0000011000000000000001 /* dev.arlint.CamCycle.Extension.systemextension */ = {isa = PBXFileReference; explicitFileType = "wrapper.system-extension"; includeInIndex = 0; path = dev.arlint.CamCycle.Extension.systemextension; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		E0000003000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E0000006000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		C0000001000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				C0000004000000000000001 /* Shared */,
+				C0000002000000000000001 /* CamCycle */,
+				C0000003000000000000001 /* CamCycleExtension */,
+				C0000005000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		C0000002000000000000001 /* CamCycle */ = {
+			isa = PBXGroup;
+			children = (
+				A0000001000000000000001 /* CamCycleApp.swift */,
+				A0000002000000000000001 /* AppDelegate.swift */,
+				A0000003000000000000001 /* CameraCatalog.swift */,
+				A0000004000000000000001 /* CaptureEngine.swift */,
+				A0000005000000000000001 /* VirtualCameraSink.swift */,
+				A0000006000000000000001 /* HotKeyManager.swift */,
+				A0000007000000000000001 /* SystemExtensionManager.swift */,
+				A0000012000000000000001 /* AutoSwitcher.swift */,
+				A0000013000000000000001 /* GameModeHotKeys.swift */,
+				A0000008000000000000001 /* Assets.xcassets */,
+				A0000009000000000000001 /* Info.plist */,
+				A000000A000000000000001 /* CamCycle.entitlements */,
+			);
+			path = CamCycle;
+			sourceTree = "<group>";
+		};
+		C0000003000000000000001 /* CamCycleExtension */ = {
+			isa = PBXGroup;
+			children = (
+				A000000C000000000000001 /* main.swift */,
+				A000000D000000000000001 /* CamCycleProvider.swift */,
+				A000000E000000000000001 /* Info.plist */,
+				A000000F000000000000001 /* CamCycleExtension.entitlements */,
+			);
+			path = CamCycleExtension;
+			sourceTree = "<group>";
+		};
+		C0000004000000000000001 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				A000000B000000000000001 /* CamCycleConstants.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		C0000005000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A0000010000000000000001 /* CamCycle.app */,
+				A0000011000000000000001 /* dev.arlint.CamCycle.Extension.systemextension */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		D0000001000000000000001 /* CamCycle */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F0000002000000000000001 /* Build configuration list for PBXNativeTarget "CamCycle" */;
+			buildPhases = (
+				E0000001000000000000001 /* Sources */,
+				E0000003000000000000001 /* Frameworks */,
+				E0000002000000000000001 /* Resources */,
+				E0000004000000000000001 /* Embed System Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				G0000001000000000000001 /* PBXTargetDependency */,
+			);
+			name = CamCycle;
+			productName = CamCycle;
+			productReference = A0000010000000000000001 /* CamCycle.app */;
+			productType = "com.apple.product-type.application";
+		};
+		D0000002000000000000001 /* CamCycleExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F0000003000000000000001 /* Build configuration list for PBXNativeTarget "CamCycleExtension" */;
+			buildPhases = (
+				E0000005000000000000001 /* Sources */,
+				E0000006000000000000001 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CamCycleExtension;
+			productName = CamCycleExtension;
+			productReference = A0000011000000000000001 /* dev.arlint.CamCycle.Extension.systemextension */;
+			productType = "com.apple.product-type.system-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		G0000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2660;
+				LastUpgradeCheck = 2660;
+				TargetAttributes = {
+					D0000001000000000000001 = {
+						CreatedOnToolsVersion = 26.0;
+					};
+					D0000002000000000000001 = {
+						CreatedOnToolsVersion = 26.0;
+					};
+				};
+			};
+			buildConfigurationList = F0000001000000000000001 /* Build configuration list for PBXProject "CamCycle" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = C0000001000000000000001;
+			productRefGroup = C0000005000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				D0000001000000000000001 /* CamCycle */,
+				D0000002000000000000001 /* CamCycleExtension */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		E0000002000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B0000008000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		E0000001000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B0000009000000000000001 /* CamCycleConstants.swift in Sources */,
+				B0000001000000000000001 /* CamCycleApp.swift in Sources */,
+				B0000002000000000000001 /* AppDelegate.swift in Sources */,
+				B0000003000000000000001 /* CameraCatalog.swift in Sources */,
+				B0000004000000000000001 /* CaptureEngine.swift in Sources */,
+				B0000005000000000000001 /* VirtualCameraSink.swift in Sources */,
+				B0000006000000000000001 /* HotKeyManager.swift in Sources */,
+				B0000007000000000000001 /* SystemExtensionManager.swift in Sources */,
+				B000000E000000000000001 /* AutoSwitcher.swift in Sources */,
+				B000000F000000000000001 /* GameModeHotKeys.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E0000005000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B000000C000000000000001 /* CamCycleConstants.swift in Sources */,
+				B000000B000000000000001 /* CamCycleProvider.swift in Sources */,
+				B000000A000000000000001 /* main.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		G0000001000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D0000002000000000000001 /* CamCycleExtension */;
+			targetProxy = G0000002000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		F1000001000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 2;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = 2S4A4V6TJD;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.3;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		F1000002000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 2;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = 2S4A4V6TJD;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.3;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		F1000003000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = CamCycle/CamCycle.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CamCycle/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.arlint.CamCycle;
+				PRODUCT_NAME = CamCycle;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		F1000004000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = CamCycle/CamCycle.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CamCycle/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.arlint.CamCycle;
+				PRODUCT_NAME = CamCycle;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Release;
+		};
+		F1000005000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = CamCycleExtension/CamCycleExtension.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CamCycleExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.arlint.CamCycle.Extension;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				REGISTER_APP_GROUPS = YES;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		F1000006000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = CamCycleExtension/CamCycleExtension.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CamCycleExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.arlint.CamCycle.Extension;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				REGISTER_APP_GROUPS = YES;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		F0000001000000000000001 /* Build configuration list for PBXProject "CamCycle" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F1000001000000000000001 /* Debug */,
+				F1000002000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F0000002000000000000001 /* Build configuration list for PBXNativeTarget "CamCycle" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F1000003000000000000001 /* Debug */,
+				F1000004000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F0000003000000000000001 /* Build configuration list for PBXNativeTarget "CamCycleExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F1000005000000000000001 /* Debug */,
+				F1000006000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = G0000010000000000000001 /* Project object */;
+}
