@@ -104,6 +104,21 @@ final class AppModel: ObservableObject {
         }
 
         extensionMonitor.$status.assign(to: &$extensionStatus)
+
+        // A newly enabled extension is a new process with new streams. The old
+        // sink connection may still look valid by device ID, so reconnect on
+        // the version changing rather than trusting that check.
+        extensionMonitor.$status
+            .compactMap { status -> ExtensionVersion? in
+                if case .installed(let version, _) = status { return version }
+                return nil
+            }
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] version in
+                self?.sink.forceReconnect(reason: "extension \(version) became active")
+            }
+            .store(in: &cancellables)
         extensionMonitor.$lastRequestError.assign(to: &$lastExtensionRequestError)
 
         autoSwitcher.onChange = { [weak self] in

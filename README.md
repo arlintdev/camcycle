@@ -178,10 +178,29 @@ xcodebuild -project CamCycle.xcodeproj -scheme CamCycle -configuration Release \
   -allowProvisioningUpdates archive
 ```
 
-Then export with the `developer-id` method and notarize. Bump
-`MARKETING_VERSION` for every extension change you want loaded — `sysextd`
-compares marketing versions, not build numbers, and silently no-ops an
-activation request for a version it already has.
+Then export with the `developer-id` method and notarize.
+
+### Versioning
+
+The app and the extension are versioned separately on purpose. The project-level
+`MARKETING_VERSION` is the app's; the `CamCycleExtension` target pins its own
+`MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`. Bump the extension's only when
+something under `CamCycleExtension/` or `Shared/` changes:
+
+- `sysextd` compares marketing versions, not build numbers, and silently
+  no-ops an activation request for a version it already has — so an extension
+  change that is not accompanied by a bump never loads.
+- Conversely, the app offers **Update** whenever the bundled extension is newer
+  than the installed one. If the extension inherited the app's version, every
+  app-only release would demand a pointless extension reinstall.
+
+### Reconnecting after an extension update
+
+Replacing the extension starts a new process with new streams, but the old
+device object ID can be reused, so "is my device still listed" is not a valid
+liveness check. The app reconnects on any of three signals: the CoreMediaIO
+device list changing, the installed extension version changing, or the
+extension not draining the sink queue for two seconds.
 
 ### Debugging
 
