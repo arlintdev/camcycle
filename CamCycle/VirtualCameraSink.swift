@@ -33,12 +33,23 @@ final class VirtualCameraSink {
     private let lock = NSLock()
     private var droppedFrames = 0
 
+    /// Host time of the last frame the extension accepted. When the queue stays
+    /// full past `stallThreshold` the far end has stopped draining it — the
+    /// extension was replaced or died — even though the device object may still
+    /// be listed, so this is the liveness signal, not the device ID.
+    private var lastAcceptedHostTime: UInt64 = 0
+    private var stallReconnectScheduled = false
+    private static let stallThresholdNanoseconds: UInt64 = 2_000_000_000
+
+    private var deviceListListener: CMIOObjectPropertyListenerBlock?
+
     // MARK: Lifecycle
 
     /// Begins looking for the extension, retrying until it appears. The
     /// extension can take a few seconds to launch after activation, and it
     /// disappears while the user is uninstalling it.
     func start() {
+        installDeviceListListener()
         connectIfPossible()
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         timer.schedule(deadline: .now() + 2, repeating: 2)
@@ -50,7 +61,44 @@ final class VirtualCameraSink {
     func stop() {
         reconnectTimer?.cancel()
         reconnectTimer = nil
+        removeDeviceListListener()
         disconnect()
+    }
+
+    /// Drops the current connection and rediscovers the device. Called when
+    /// something external — the extension being replaced, the device list
+    /// changing — makes the existing stream untrustworthy.
+    func forceReconnect(reason: String) {
+        log.info("reconnecting: \(reason, privacy: .public)")
+        disconnect()
+        connectIfPossible()
+    }
+
+    // MARK: Device list changes
+
+    /// CoreMediaIO tells clients when devices come and go. An extension update
+    /// looks like a removal followed by an addition, and the new device may
+    /// reuse the old object ID, so the notification is the reliable cue.
+    private func installDeviceListListener() {
+        var address = Self.address(CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices))
+        let listener: CMIOObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.forceReconnect(reason: "device list changed")
+        }
+        let status = CMIOObjectAddPropertyListenerBlock(
+            CMIOObjectID(kCMIOObjectSystemObject), &address, .global(qos: .utility), listener)
+        if status == noErr {
+            deviceListListener = listener
+        } else {
+            log.error("could not listen for device list changes: \(status)")
+        }
+    }
+
+    private func removeDeviceListListener() {
+        guard let deviceListListener else { return }
+        var address = Self.address(CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices))
+        CMIOObjectRemovePropertyListenerBlock(
+            CMIOObjectID(kCMIOObjectSystemObject), &address, .global(qos: .utility), deviceListListener)
+        self.deviceListListener = nil
     }
 
     private func disconnect() {
@@ -62,6 +110,8 @@ final class VirtualCameraSink {
         deviceID = nil
         streamID = nil
         queue = nil
+        lastAcceptedHostTime = 0
+        stallReconnectScheduled = false
         setState(.notFound)
     }
 
@@ -89,6 +139,7 @@ final class VirtualCameraSink {
         }
 
         guard let device = Self.findCamCycleDevice() else {
+            if state != .notFound { log.info("CamCycle device not published; waiting") }
             setState(.notFound)
             return
         }
@@ -110,6 +161,7 @@ final class VirtualCameraSink {
         deviceID = device
         streamID = sink
         queue = simpleQueue
+        lastAcceptedHostTime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         log.info("connected to the CamCycle sink stream")
         setState(.connected)
     }
@@ -191,8 +243,10 @@ final class VirtualCameraSink {
             if droppedFrames % 120 == 1 {
                 log.debug("sink queue full; dropped \(self.droppedFrames) frames so far")
             }
+            noteStall()
             return
         }
+        lastAcceptedHostTime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
 
         // The queue takes ownership of the retain; the extension releases it
         // after dequeuing. If the enqueue fails, nothing took ownership, so the
@@ -202,6 +256,19 @@ final class VirtualCameraSink {
         if status != noErr {
             retained.release()
             log.error("CMSimpleQueueEnqueue failed with status \(status)")
+        }
+    }
+
+    /// Called with `lock` held. A full queue is normal for a frame or two; a
+    /// full queue for seconds means nobody is on the other end any more.
+    private func noteStall() {
+        guard !stallReconnectScheduled, lastAcceptedHostTime != 0 else { return }
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        guard now &- lastAcceptedHostTime > Self.stallThresholdNanoseconds else { return }
+        stallReconnectScheduled = true
+        // Reconnect off the capture thread; `forceReconnect` takes the lock.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            self?.forceReconnect(reason: "extension stopped draining the sink")
         }
     }
 
