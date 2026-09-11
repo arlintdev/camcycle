@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var cancellables: Set<AnyCancellable> = []
     private var cameraAccessGranted = false
+    private var rotationWasRunningBeforePause = false
 
     private static let mirrorDefaultsKey = "MirrorOutgoingImage"
     private static let gameModeDefaultsKey = "ShortcutsWorkInGames"
@@ -128,6 +129,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         menu.addItem(.separator())
+
+        let pause = NSMenuItem(
+            title: capture.isPaused ? "Resume Sharing" : "Pause Sharing",
+            action: #selector(togglePauseFromMenu), keyEquivalent: "p")
+        pause.keyEquivalentModifierMask = [.command, .control]
+        pause.target = self
+        pause.toolTip =
+            "Releases every camera so the indicator light goes out and other apps can use them."
+        menu.addItem(pause)
+
         menu.addItem(autoSwitchItem())
 
         let mirror = NSMenuItem(
@@ -184,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .idle:
             switch sink.state {
             case .connected:
+                if capture.isPaused { return "Paused — no camera in use" }
                 let name = catalog.selected?.localizedName ?? "no camera"
                 return "Feeding “CamCycle” from \(name)"
             case .deviceOnly:
@@ -265,11 +277,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Actions
 
     @objc private func selectCamera(_ sender: NSMenuItem) {
+        if capture.isPaused { togglePause() }
         catalog.select(index: sender.tag)
     }
 
     @objc private func cycleCamera() {
         catalog.selectNext()
+    }
+
+    @objc private func togglePauseFromMenu() {
+        togglePause()
+    }
+
+    /// Releases the cameras, or takes them back.
+    ///
+    /// A running rotation is suspended rather than cancelled, so resuming puts
+    /// things back exactly as they were.
+    private func togglePause() {
+        let pausing = !capture.isPaused
+
+        if pausing {
+            rotationWasRunningBeforePause = autoSwitcher.isRunning
+            if autoSwitcher.isRunning { autoSwitcher.stop() }
+        } else if rotationWasRunningBeforePause {
+            autoSwitcher.start()
+            rotationWasRunningBeforePause = false
+        }
+
+        capture.setPaused(pausing)
+
+        // `setPaused` hops to the session queue, so give it a moment before the
+        // menu reads the new value back.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            self?.rebuildMenu()
+        }
     }
 
     @objc private func stopAutoSwitch() {
@@ -346,13 +387,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch action {
             case .select(let index):
                 // An explicit choice should stick, not be overwritten a moment
-                // later by the rotation.
+                // later by the rotation. Choosing a camera while paused means
+                // you want that camera, so it also resumes.
                 if self.autoSwitcher.isRunning { self.autoSwitcher.stop() }
+                if self.capture.isPaused { self.togglePause() }
                 self.catalog.select(index: index)
             case .cycleNext:
                 self.catalog.selectNext()
             case .toggleAutoSwitch:
                 self.autoSwitcher.toggle()
+            case .togglePause:
+                self.togglePause()
             }
         }
     }

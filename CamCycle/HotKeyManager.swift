@@ -16,10 +16,12 @@ final class HotKeyManager {
         case select(Int)
         case cycleNext
         case toggleAutoSwitch
+        case togglePause
     }
 
     static let cycleShortcutLabel = "⌃⌘0"
     static let autoSwitchShortcutLabel = "⌃⌘A"
+    static let pauseShortcutLabel = "⌃⌘P"
     static func selectShortcutLabel(_ index: Int) -> String { "⌃⌘\(index)" }
 
     private static let signature: OSType = 0x434D_4359  // 'CMCY'
@@ -29,6 +31,9 @@ final class HotKeyManager {
 
     /// Virtual key code for "A", which toggles the auto-switch rotation.
     private static let aKeyCode: UInt32 = 0
+
+    /// Virtual key code for "P", which releases or reclaims the cameras.
+    private static let pKeyCode: UInt32 = 35
 
     /// The single source of truth for the shortcuts, shared with the event tap
     /// used in games so the two can never drift apart.
@@ -40,6 +45,7 @@ final class HotKeyManager {
                 (keyCode, isZero ? .cycleNext : .select(offset + 1), isZero ? "0" : "\(offset + 1)"))
         }
         result.append((aKeyCode, .toggleAutoSwitch, "A"))
+        result.append((pKeyCode, .togglePause, "P"))
         return result
     }()
 
