@@ -11,10 +11,85 @@ struct EffectsPane: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
+        safeAreaCard
         framingCard
         colourCard
         blurCard
         nameTagCard
+    }
+
+    // MARK: Safe area
+
+    private var framing: Framing { model.effects.framing }
+
+    /// Which part of the picture other apps are sure to show. First, because
+    /// it changes where everything below it lands.
+    private var safeAreaCard: some View {
+        let hasSafeArea = framing.safeArea != .widescreen
+        return Card(
+            "Framing",
+            subtitle: "The part of the picture every app shows. Slack crops to the middle square; Meet and Zoom gallery tiles often crop to 4:3."
+        ) {
+            SettingRow("Safe area", detail: safeAreaNote) {
+                Picker("Safe area", selection: model.effectsBinding(\.framing.safeArea)) {
+                    ForEach(SafeArea.allCases, id: \.self) { area in
+                        Text(area.title).tag(area)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 260)
+            }
+            SettingRow(
+                "Show guide in preview",
+                detail: "Outlines the safe area and dims the rest. Only in this window, never in the outgoing video."
+            ) {
+                Toggle("Show guide in preview", isOn: model.effectsBinding(\.framing.showsGuide))
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .disabled(!hasSafeArea)
+            }
+            RowDivider()
+            SettingRow(
+                "Keep the whole picture inside the safe area",
+                detail: "Fits the picture into the safe area instead of letting the app crop it, and fills the sides."
+            ) {
+                Toggle(
+                    "Keep the whole picture inside the safe area",
+                    isOn: model.effectsBinding(\.framing.fitsInsideSafeArea)
+                )
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .disabled(!hasSafeArea)
+            }
+            if framing.isFitActive {
+                SettingRow("Sides", detail: "What fills the frame outside the safe area.") {
+                    Picker("Sides", selection: model.effectsBinding(\.framing.fill)) {
+                        Text("Blurred").tag(SafeAreaFill.blurred)
+                        Text("Black").tag(SafeAreaFill.black)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 160)
+                }
+            }
+        } trailing: {
+            Button("Reset") { model.resetFraming() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(framing == Framing())
+        }
+    }
+
+    private var safeAreaNote: String {
+        switch framing.safeArea {
+        case .widescreen:
+            return "The whole 16:9 frame. The overlay inset and name tag sit in its corners."
+        case .standard:
+            return "The centred 4:3 area, as Meet and Zoom tiles show it. The overlay inset and name tag stay inside it."
+        case .square:
+            return "The centred square, as Slack shows it. The overlay inset and name tag stay inside it."
+        }
     }
 
     // MARK: Framing
@@ -186,7 +261,7 @@ struct EffectsPane: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 260)
             }
-            SettingRow("Position") {
+            SettingRow("Position", detail: "Relative to the safe area when one is set in Framing above.") {
                 positionGrid
             }
             SettingRow("Style") {

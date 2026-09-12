@@ -13,6 +13,13 @@ Measured baseline (Xcode 26.5 SDK, `MACOSX_DEPLOYMENT_TARGET 14.0`, `SWIFT_VERSI
 the 1.8 tree compiles from clean with **zero Swift warnings** and `BUILD SUCCEEDED` under
 the exact gate command in §19. Every step must end in that same state.
 
+**2.1 (branch `feat/framing`) adds the safe area**: a global `Framing` value in
+`EffectSettings` (§6.1) that anchors the overlay inset and the name tag to the part of the
+frame cropping consumers keep (§7), an optional fit mode in the processor (§8), a preview-only
+guide (§12.2) and a *Framing* card in the Effects pane (§15.6). The extension stays at 1.7;
+the app moves 2.0 → 2.1 (§18). With the default `.widescreen` the pipeline's output is
+byte-identical to 2.0.
+
 ---
 
 ## 0. Hard constraints (restated, non-negotiable)
@@ -348,12 +355,31 @@ All types are `Equatable`, `Codable`, `Sendable`. Foundation + CoreGraphics only
 ```swift
 struct EffectSettings {
     var camera = CameraPreset()            // per camera; NOT in CodingKeys (composed at runtime)
+    var framing = Framing()                // global (2.1); absent from 2.0 blobs → default
     var color = ColorAdjustments()         // global
     var blur = BackgroundBlur()            // strength/quality global; `enabled` session-only
     var nameTag = NameTag()                // global
     var overlay = OverlayLayout()          // global
     var beRightBack = BeRightBackCard()    // card config global; `active` session-only
     func clamped() -> EffectSettings
+}
+
+// 2.1 — the safe area: the part of the 16:9 frame a cropping consumer keeps.
+enum SafeArea: String, Codable, CaseIterable { case widescreen, standard, square
+    var title: String                      // "Widescreen" / "4:3" / "Square"
+    var guideLabel: String                 // "16:9" / "4:3" / "Square (Slack)"
+    var aspectRatio: CGFloat               // 16/9, 4/3, 1
+    func rect(in output: CGRect) -> CGRect // full height, centred: 1280×720 / 960×720 at x 160 / 720×720 at x 280;
+                                           // `.widescreen` returns `output` itself, so the default cannot drift
+}
+enum SafeAreaFill: String, Codable, CaseIterable { case blurred, black }
+struct Framing {
+    var safeArea: SafeArea = .widescreen
+    var showsGuide = true                  // preview-only guide; honoured when safeArea ≠ .widescreen
+    var fitsInsideSafeArea = false         // fit mode (§8 stage 2)
+    var fill: SafeAreaFill = .blurred      // the bands outside the safe area in fit mode
+    var guideIsVisible: Bool               // safeArea ≠ .widescreen && showsGuide
+    var isFitActive: Bool                  // safeArea ≠ .widescreen && fitsInsideSafeArea
 }
 
 enum Rotation: Int, Codable, CaseIterable { case degrees0 = 0, degrees90 = 90, degrees180 = 180, degrees270 = 270
@@ -406,7 +432,7 @@ struct OverlayLayout {
     var enabled = false
     var cameraUniqueID: String?
     var corner: Corner = .bottomTrailing
-    var sizeFraction: Double = 0.25        // 0.15…0.40 of output width
+    var sizeFraction: Double = 0.25        // 0.15…0.40 of the safe area's width
     var cornerRadius: Double = 12          // 0…24 px
     var border = OverlayBorder()
 }
@@ -493,22 +519,36 @@ CoreImage coordinates: origin bottom-left, y up.
 
 ```swift
 enum FrameGeometry {
+    /// The rect the picture is framed into and whether it must fit whole: (output, false)
+    /// unless `framing.isFitActive`, then (safeArea.rect(in: output), true). Shared by the
+    /// processor and `AppModel.panTravel` so drag-to-pan and the render agree.
+    static func pictureFrame(framing: Framing, output: CGRect) -> (rect: CGRect, fitsWhole: Bool)
     /// Maps the source image (extent origin 0,0) into `output` under the preset.
-    static func framing(sourceExtent: CGRect, preset: CameraPreset, output: CGRect) -> CGAffineTransform
+    static func framing(sourceExtent: CGRect, preset: CameraPreset, output: CGRect, fitsWhole: Bool = false) -> CGAffineTransform
     /// Half the overflow per axis in output px at this zoom; 0 means no pan on that axis.
-    static func panTravel(sourceExtent: CGRect, preset: CameraPreset, output: CGRect) -> CGSize
+    static func panTravel(sourceExtent: CGRect, preset: CameraPreset, output: CGRect, fitsWhole: Bool = false) -> CGSize
     /// True when the framed image covers `output` completely (no bars needed).
-    static func coversOutput(sourceExtent: CGRect, preset: CameraPreset, output: CGRect) -> Bool
-    static func insetRect(layout: OverlayLayout, output: CGRect, margin: CGFloat = 24) -> CGRect
-    static func tagOrigin(position: TagPosition, tagSize: CGSize, output: CGRect, margin: CGFloat = 32) -> CGPoint
+    static func coversOutput(sourceExtent: CGRect, preset: CameraPreset, output: CGRect, fitsWhole: Bool = false) -> Bool
+    /// Anchored to `safeArea`; width = safeArea.width × sizeFraction; margin scaled by safeArea.width / output.width.
+    static func insetRect(layout: OverlayLayout, safeArea: CGRect, output: CGRect, margin: CGFloat = 24) -> CGRect
+    static func tagOrigin(position: TagPosition, tagSize: CGSize, safeArea: CGRect, output: CGRect, margin: CGFloat = 32) -> CGPoint
 }
 ```
+
+Safe-area anchoring (2.1): `insetRect` and `tagOrigin` take the safe rectangle as well as the
+frame. Corners and bottom-centre are the safe rectangle's; the inset's width is a fraction of
+the safe rectangle's width, so "25 %" reads the same inside a square as inside the frame; and
+the fixed margins (24 px inset, 32 px tag) shrink by `safeArea.width / output.width`, rounded,
+so the layout inside a square is the widescreen layout scaled down rather than one with
+oversized gaps. When `safeArea == output` the scale factor is skipped entirely and every value
+is what 2.0 produced. The bar-style tag is text-sized (it never spanned the frame), so
+anchoring alone keeps it inside the safe area.
 
 `framing` is built in this order, each step composed onto the previous:
 
 1. **Rotation** about the origin by `preset.rotation` radians, then translate so the rotated extent's origin returns to (0,0). Rotated size `(rw, rh)` = `(h, w)` for 90/270, else `(w, h)`.
 2. **Mirror** (in the rotated frame, so "mirror" always flips what the viewer sees horizontally): `scale(−1, 1)` then `translate(rw, 0)`.
-3. **Base scale** `s = max(W/rw, H/rh)` (fill). For 90/270 with `.fit`: `s = min(W/rw, H/rh)`.
+3. **Base scale** `s = max(W/rw, H/rh)` (fill). For 90/270 with `.fit`, or whenever `fitsWhole` is true (fit mode): `s = min(W/rw, H/rh)`.
 4. **Zoom**: `s *= preset.zoom`.
 5. **Pan/centre**: `sw = rw·s, sh = rh·s`; `travelX = max(0, (sw − W)/2)`, `travelY = max(0, (sh − H)/2)`; `tx = output.minX + (W − sw)/2 − panX·travelX`, `ty = output.minY + (H − sh)/2 − panY·travelY`.
 
@@ -538,21 +578,25 @@ final class FrameProcessor {                      // processing-queue confined
 
 `render` order (each stage is skipped entirely when its settings are identity):
 
+0. **Safe rect** (2.1): `safeRect(for: settings.framing.safeArea)` — a one-entry cache `(SafeArea, CGRect)` refreshed only when the choice changes; `.widescreen` is `output` itself. Every anchored stage below reads this rect.
 1. **Source**: `CIImage(cvPixelBuffer: source)` — camera-native format, as today.
 2. **Framing**: `image.transformed(by: FrameGeometry.framing(...)).cropped(to: output)`; black backdrop only for `.fit`.
-3. **Colour**: reused `CIColorControls` → `CITemperatureAndTint` → `CISharpenLuminance` (each skipped at neutral). Skipped when `color.isIdentity`, so the default chain is identical to 1.8.
+   **Fit mode** (2.1, when `framing.isFitActive`): the picture is framed into the *safe rect* with `fitsWhole: true` (letterboxed over black inside it if its shape demands), then composited over a full-frame backdrop: `.black` → `CIImage(color: black).cropped(to: output)`; `.blurred` → the aspect-filled full frame (`framed(source, preset, into: output)`) → `clampedToExtent()` → scale 0.5 → reused `CIGaussianBlur(radius: 40)` → scale 2 → reused `CIColorMatrix` (RGB × 0.45, alpha 1) → `cropped(to: output)`. The backdrop is one graph built once per frame, not per element, and the filters are set up in `init`. The framing transform handed to the blur stage is the picture's (safe-rect) transform, so the mask still lands on the picture.
+3. **Colour**: reused `CIColorControls` → `CITemperatureAndTint` → `CISharpenLuminance` (each skipped at neutral). Skipped when `color.isIdentity`, so the default chain is identical to 1.8. In fit mode it applies to picture and bands alike.
 4. **Background blur** (when `blur.enabled`, a mask exists, and `now − mask.capturedAt ≤ 2 s`):
    - mask = `CIImage(cvPixelBuffer: current, options: [.colorSpace: NSNull()])`; if `previous` exists with the same dimensions, `CIMix(previous, current, amount 0.5)`;
    - scale to `sourceExtent` (`w/mw, h/mh`), apply the **same** framing transform, `clampedToExtent()`, `CIGaussianBlur(radius: 2)` (feather), `cropped(to: output)`;
    - background = `framed.clampedToExtent()` → scale 0.5 → `CIGaussianBlur(radius/2)` → scale 2 → `cropped(to: output)`;
    - `CIBlendWithMask(inputImage: framed, backgroundImage: blurred, maskImage: mask)`.
-5. **Overlay inset** (when `overlay.enabled`, an overlay frame exists, and `now − hostTime < 1 s`): `CIImage(cvPixelBuffer:)` → framing into `insetRect` with `overlayCameraPreset` → `cropped(to: insetRect)` → masked by the cached rounded-rect mask (`CIBlendWithMask` over the base) → cached border ring `sourceOver`.
-6. **Name tag**: cached `CIImage` from `CardRenderer.nameTag(_:)` composited at `FrameGeometry.tagOrigin`.
-7. **Render**: `ciContext.render(image, to: destination, bounds: output, colorSpace: itur_709)` into a pool buffer tagged with `CamCycleConstants.attachColorMetadata` **before** rendering — exactly today's colour path.
+5. **Overlay inset** (when `overlay.enabled`, an overlay frame exists, and `now − hostTime < 1 s`): `CIImage(cvPixelBuffer:)` → framing into `insetRect(layout:safeArea:output:)` with `overlayCameraPreset` → `cropped(to: insetRect)` → masked by the cached rounded-rect mask (`CIBlendWithMask` over the base) → cached border ring `sourceOver`.
+6. **Name tag**: cached `CIImage` from `CardRenderer.nameTag(_:)` composited at `FrameGeometry.tagOrigin(position:tagSize:safeArea:output:)`.
+7. **Render**: `ciContext.render(image, to: destination, bounds: output, colorSpace: itur_709)` into a pool buffer tagged with `CamCycleConstants.attachColorMetadata` **before** rendering — exactly today's colour path, in fit mode too.
+
+The preview guide is **not** a stage: it is SwiftUI chrome in `PreviewPanel` (§12.2) and never reaches the processor or the sink.
 
 `CIContext(options: [.cacheIntermediates: false, .name: "CamCycle.pipeline"])` — created once; the preview does not render through CoreImage, and the segmenter renders nothing.
 
-Caches (keyed by value equality, checked on the processing queue): name-tag image ↔ `NameTag`; inset mask and ring ↔ `(insetRect, cornerRadius, border)`; BRB buffer ↔ `(BeRightBackCard, ObjectIdentifier(beRightBackImage))`.
+Caches (keyed by value equality, checked on the processing queue): safe rect ↔ `SafeArea`; name-tag image ↔ `NameTag`; inset mask and ring ↔ `(insetRect, cornerRadius, border)`; BRB buffer ↔ `(BeRightBackCard, ObjectIdentifier(beRightBackImage))`.
 
 Determinism: the settings snapshot is taken once per frame; there are no timers or randomness in the processor; identical inputs + settings ⇒ identical output.
 
@@ -690,6 +734,7 @@ Why this and not an `MTKView`/`CIContext` view: the renderer consumes the very `
 - Height: `min(availableWidth × 9/16, 40 % of window height)` with a 180 pt floor, video aspect-fit in a black rounded panel (radius 12). Collapsed: a 36 pt strip with only the state badge and fps.
 - Chrome: `LIVE 30 fps` badge (green; amber "No frames"), `PAUSED` (grey), `BRB` (accent), top-right chip "Not reaching other apps" when the sink is not connected (click → Extension pane), camera name, quick actions Pause / BRB / Mirror / Blur with kbd chips, collapse chevron. Under Pause the layer is flushed and a themed card "Paused — cameras released" with a **Resume** button covers it.
 - Drag-to-pan (Step 3, delivered): `AppModel.panTravel` (from `selectedCameraExtent`, the device's active format — travel depends only on aspect ratio, so the session's eventual format cannot change it) is non-zero on an axis → a transparent `panSurface` the size of the aspect-fit video sits under the chrome with a `DragGesture(minimumDistance: 2)`. The pan at drag start is remembered and the drag's *total* translation is applied to it (no accumulation): `panX = start.x − Δx·scale/travel.width`, `panY = start.y + Δy·scale/travel.height`, `scale = 1280 / displayedVideoWidth`, written through `updateEffects` which clamps. Signs: dragging the picture right reveals more of the left (lower `panX`); dragging it down reveals more of the top (higher `panY`). Cursor open hand on hover, closed hand while dragging; the surface is absent while paused, in BRB, or collapsed, and is `accessibilityHidden` (the sliders are the accessible path; the preview's hint says "Drag to pan the zoomed picture").
+- Safe-area guide (2.1): when `effects.framing.guideIsVisible` and the panel is neither collapsed nor paused, a `SafeAreaGuide` view the size of the aspect-fit video sits between the layer view and the pan surface: an even-odd fill dims everything outside `safeArea.rect(in: videoRect)` with 35 % black, the safe rectangle carries a 1.5 pt accent stroke with 2 pt corners, and a small accent label (`SafeArea.guideLabel`: "Square (Slack)" / "4:3") sits centred along the guide's top edge — the LIVE badge owns the top-left, the "Not reaching other apps" chip the panel's top-right, and the bottom bar both lower corners. `allowsHitTesting(false)` and `accessibilityHidden(true)`; it is chrome only and never rendered into a frame.
 - Accessibility: `accessibilityLabel("Live preview of the outgoing video")`, `accessibilityValue("\(fps) frames per second, \(stateDescription)")`; badges are text.
 
 Activity: `MainWindowController` observes `NSWindow.didChangeOcclusionStateNotification`, `willMiniaturizeNotification`/`didDeminiaturizeNotification`, `willCloseNotification`, and `NSApplication.didHideNotification`/`didUnhideNotification`; `isActive = window.isVisible && occlusionState.contains(.visible) && !isMiniaturized && !NSApp.isHidden && !windowState.previewCollapsed` → `model.setPreviewActive(_:)`.
@@ -808,7 +853,7 @@ struct StatusMenuBuilder {
     func cameraMenuItems() -> [NSMenuItem]
 }
 ```
-The status menu reproduces today's items and order, plus **Open CamCycle** directly under the headline and **Be Right Back** (checkmark, ⌃⌘B) directly under Pause. The Auto-Switch "shortcut beside whichever item the toggle would perform" logic is preserved. Key equivalents come from the static labels in Step 2 and from `KeyComboFormatter` in Step 3.
+The status menu reproduces today's items and order, plus **Open CamCycle** directly under the headline, **Be Right Back** (checkmark, ⌃⌘B) directly under Pause, and (2.1) a **Safe Area: …** submenu under Mirror Image with Widescreen / 4:3 / Square (checkmark on the current one; `AppDelegate.setSafeArea(_:)` reads the `SafeArea` raw value from `representedObject`). The Auto-Switch "shortcut beside whichever item the toggle would perform" logic is preserved. Key equivalents come from the static labels in Step 2 and from `KeyComboFormatter` in Step 3.
 
 ### 14.6 `Dialogs`
 
@@ -913,7 +958,7 @@ No modal alerts for state; alerts remain only for the Remove-extension confirmat
 
 **Preview & Cameras** (default) — Card *Cameras*: one row per camera: accent selection dot, type glyph (built-in / external / Continuity / Desk View), name, tags `main` / `overlay`, a "sliders" glyph when `!preset.isDefault` (tooltip "Custom zoom, rotation or mirror"), "In rotation" checkbox, `KbdChip` with the shortcut. Click or Return selects; selecting while paused resumes (existing semantics). Empty states: *No cameras found* with a Continuity Camera hint; access-denied banner. Card *Be Right Back* (`BeRightBackEditor`, Step 3): toggle "Show the Be Right Back card" (⌃⌘B); segmented Solid colour / Image; `ColorPicker`, Title, Subtitle; image: 96 pt thumbnail, **Choose Image…**, **Remove**; footnote "Your camera stays on so coming back is instant. To turn the camera light off, use Pause." In Step 2 the card holds only the toggle and footnote.
 
-**Effects** (header action *Reset effects*) — Card *Framing — saved for {camera}*: Zoom 1.0–4.0× with value, Pan H / Pan V (enabled per axis by `panTravel`, hint "Zoom in to pan" otherwise), Rotation segmented 0/90/180/270, Fit/Fill segmented when sideways, Mirror, *Reset this camera*. Card *Colour*: Brightness, Contrast, Saturation, Warmth, Sharpness `ValueSlider`s with numeric values and a per-row reset glyph on hover. Card *Background blur*: toggle, Strength, Quality segmented Fast/Balanced/Accurate with a one-line cost note, segmentation ms readout, reduced/stalled hints, privacy line "Runs on-device with Vision. Nothing leaves your Mac." Card *Name tag*: toggle, Title, Subtitle, Position 3×2 grid picker, Style Pill/Bar.
+**Effects** (header action *Reset effects*) — Card *Framing* (2.1, first): Safe area segmented Widescreen / 4:3 / Square with a per-choice note naming Slack (square) and Meet/Zoom tiles (4:3); *Show guide in preview* toggle; *Keep the whole picture inside the safe area* toggle; *Sides* Blurred / Black shown only while fit is active; the two toggles are disabled at Widescreen; own *Reset* (the safe area is configuration, like the overlay layout, and is not touched by *Reset effects*). The Name tag card's Position row and the Overlay pane's Inset card each carry a one-line note that positions are relative to the safe area when one is set. Card *Framing — saved for {camera}*: Zoom 1.0–4.0× with value, Pan H / Pan V (enabled per axis by `panTravel`, hint "Zoom in to pan" otherwise), Rotation segmented 0/90/180/270, Fit/Fill segmented when sideways, Mirror, *Reset this camera*. Card *Colour*: Brightness, Contrast, Saturation, Warmth, Sharpness `ValueSlider`s with numeric values and a per-row reset glyph on hover. Card *Background blur*: toggle, Strength, Quality segmented Fast/Balanced/Accurate with a one-line cost note, segmentation ms readout, reduced/stalled hints, privacy line "Runs on-device with Vision. Nothing leaves your Mac." Card *Name tag*: toggle, Title, Subtitle, Position 3×2 grid picker, Style Pill/Bar.
 
 **Overlay** — Card *Overlay camera*: toggle "Show a second camera", camera popup (main camera listed disabled with "(main)"), Corner 2×2 grid, Size 15–40 %, Corner radius 0–24, Border toggle + width 2–6 + colour, info line "If you switch the main camera to this one, the two swap. Auto-Switch skips it.", not-connected hint, *Reset*. Fewer than two cameras → empty state.
 
@@ -923,7 +968,7 @@ No modal alerts for state; alerts remain only for the Remove-extension confirmat
 
 **Extension & Status** — Card *Camera extension*: coloured status bar, `statusHeadline`, `extensionDescription`, failure line, primary button (Install / Update to 1.7 / Reinstall), *Remove…*, *Open Camera Extensions Settings…*, three-step checklist (1 Install · 2 Approve in System Settings · 3 Pick "CamCycle" in your app — step 3 checked when `sinkState == .connected`). Card *Virtual camera*: `feedDescription`, installed vs bundled versions, **Reconnect**. Card *Camera access*: state + *Open Privacy Settings…*. Card *Diagnostics*: fps, render ms, segmentation ms, dropped; **Copy diagnostic summary** (versions, extension status, sink state, selected/overlay cameras, effects on/off → pasteboard).
 
-**Preferences** — *Appearance*: Follow system appearance. *Startup*: Open at Login; Start hidden ("CamCycle stays in the Dock and menu bar; the window opens when you click the Dock icon."). *Effects*: Reset effects. *About*: app 2.0 (build), bundled extension 1.7, licence.
+**Preferences** — *Appearance*: Follow system appearance. *Startup*: Open at Login; Start hidden ("CamCycle stays in the Dock and menu bar; the window opens when you click the Dock icon."). *Effects*: Reset effects. *About*: app 2.1 (build), bundled extension 1.7, licence.
 
 ### 15.7 Polish rules
 
@@ -1001,7 +1046,7 @@ Run as `swift Scripts/make-icon.swift` from the repo root (paths resolved from `
 
 ## 18. Versioning and README
 
-- `MARKETING_VERSION = 2.0` and `CURRENT_PROJECT_VERSION = 3` in `F1000001000000000000001` and `F1000002000000000000001` (project level). The extension's `F1000005…`/`F1000006…` keep `MARKETING_VERSION = 1.7`, `CURRENT_PROJECT_VERSION = 2`.
+- `MARKETING_VERSION = 2.1` (2.0 in the original 2.0 release) and `CURRENT_PROJECT_VERSION = 3` in `F1000001000000000000001` and `F1000002000000000000001` (project level). The extension's `F1000005…`/`F1000006…` keep `MARKETING_VERSION = 1.7`, `CURRENT_PROJECT_VERSION = 2` — the safe area lives entirely on the app side of the sink.
 - README rewrite (Step 3): user-facing sections for 2.0 — what CamCycle is now (Dock app + menu bar), window tour, live preview, effects (framing per camera, colour, blur, name tag), overlay camera, Be Right Back vs Pause, custom shortcuts (defaults table + how to re-record), Start hidden and appearance, privacy (still no network code; Vision on-device). Technical sections updated: pipeline diagram gains `FrameProcessor`, the overlay feed and the preview relay; persistence keys; the layout table; the versioning example becomes "2.0 changed only the app, so the extension stayed at 1.7"; a "Testing 2.0" section carries the manual acceptance plan from §19.5. Install steps, NV12, sink guarding, building/signing, reconnect and debugging sections stay accurate as written.
 
 ---
@@ -1037,7 +1082,7 @@ Step 1 findings (Apple silicon, Xcode 26.5 SDK, one `VNImageRequestHandler` per 
 
 - `grep -rnE "URLSession|import Network|NWConnection|CFNetwork" CamCycle Shared` → empty.
 - `git diff --stat -- CamCycleExtension Shared` → empty.
-- `grep -n MARKETING_VERSION CamCycle.xcodeproj/project.pbxproj` → `2.0` twice (project), `1.7` twice (extension).
+- `grep -n MARKETING_VERSION CamCycle.xcodeproj/project.pbxproj` → `2.1` twice (project), `1.7` twice (extension).
 - `plutil -extract LSUIElement raw CamCycle/Info.plist` fails (key absent).
 - PBX IDs unique: `grep -oE '^\s+[A-G][0-9A-F]{22}' CamCycle.xcodeproj/project.pbxproj | sort | uniq -d` → empty. Every new `.swift` appears exactly once in `PBXFileReference`, once in `PBXBuildFile`, once in a group, once in `E0000001000000000000001`.
 - Legacy UserDefaults keys still present by name (grep each of the six).

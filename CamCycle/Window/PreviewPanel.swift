@@ -12,6 +12,9 @@ import SwiftUI
 /// When the picture is zoomed in, dragging it pans: the drag is converted
 /// from preview points to output pixels and then to the normalised pan the
 /// preset stores, so the picture follows the pointer one-to-one.
+///
+/// With a safe area set, a guide over the video shows what a cropping app
+/// will keep. It is window chrome, drawn here and never into the frame.
 struct PreviewPanel: View {
 
     @ObservedObject var model: AppModel
@@ -40,6 +43,13 @@ struct PreviewPanel: View {
                 .accessibilityLabel("Live preview of the outgoing video")
                 .accessibilityValue(accessibilityValue)
                 .accessibilityHint(canPan ? "Drag to pan the zoomed picture" : "")
+
+            if !collapsed, !model.isPaused, model.effects.framing.guideIsVisible {
+                SafeAreaGuide(safeArea: model.effects.framing.safeArea, videoSize: videoSize)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
 
             if canPan {
                 panSurface(travel: travel)
@@ -278,6 +288,59 @@ struct PreviewPanel: View {
         }
         .padding(.horizontal, Theme.Spacing.m)
         .frame(height: Theme.Layout.collapsedPreviewHeight)
+    }
+}
+
+/// The safe-area guide: the rest of the picture dimmed, the safe rectangle
+/// outlined in the accent, and a label naming what it stands for.
+///
+/// Drawn by the window over the video and nowhere else — it never enters
+/// the processor, so the outgoing frame is untouched. Sized to the video
+/// (aspect-fit inside the panel) so the rectangle lands on the same pixels
+/// the processor anchors to; the safe area is centred, so no y-flip between
+/// CoreImage's and SwiftUI's coordinates is needed.
+private struct SafeAreaGuide: View {
+    @Environment(\.palette) private var palette
+
+    let safeArea: SafeArea
+    let videoSize: CGSize
+
+    private static let cornerRadius: CGFloat = 2
+    private static let lineWidth: CGFloat = 1.5
+    private static let dimming: Double = 0.35
+
+    var body: some View {
+        let video = CGRect(origin: .zero, size: videoSize)
+        let safe = safeArea.rect(in: video)
+        ZStack(alignment: .topLeading) {
+            // Even-odd fill: the whole video minus the safe rectangle.
+            Path { path in
+                path.addRect(video)
+                path.addRoundedRect(
+                    in: safe, cornerSize: CGSize(width: Self.cornerRadius, height: Self.cornerRadius))
+            }
+            .fill(Color.black.opacity(Self.dimming), style: FillStyle(eoFill: true))
+
+            RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                .strokeBorder(palette.accent, lineWidth: Self.lineWidth)
+                .frame(width: safe.width, height: safe.height)
+                .offset(x: safe.minX, y: safe.minY)
+
+            // Centred along the safe rect's top edge: the LIVE badge owns the
+            // top-left, the "Not reaching other apps" chip the panel's
+            // top-right (layered above this guide), and the bottom bar both
+            // lower corners. The centre is the one spot in that band neither
+            // badge can reach at any width the window allows.
+            Text(safeArea.guideLabel)
+                .font(Theme.Typography.caption.weight(.semibold))
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(palette.accent, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .frame(width: safe.width, alignment: .center)
+                .offset(x: safe.minX, y: safe.minY + Theme.Spacing.s)
+        }
+        .frame(width: videoSize.width, height: videoSize.height)
     }
 }
 

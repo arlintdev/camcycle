@@ -72,6 +72,14 @@ final class FrameProcessor {
     private let maskMix = CIFilter.mix()
     private let blurBlend = CIFilter.blendWithMask()
     private let insetBlend = CIFilter.blendWithMask()
+    private let bandBlur = CIFilter.gaussianBlur()
+    private let bandDarken = CIFilter.colorMatrix()
+
+    /// Gaussian radius for the side bands, applied at half resolution: wide
+    /// enough that nothing in the bands competes with the picture.
+    private static let bandBlurRadius: Float = 40
+    /// How much of the picture's brightness the bands keep.
+    private static let bandBrightness: CGFloat = 0.45
 
     /// Framing for the overlay camera inside its inset; its own rotation,
     /// mirror and zoom apply there just as the main preset applies to the frame.
@@ -86,6 +94,9 @@ final class FrameProcessor {
     private var nameTagCache: (tag: NameTag, rendered: (image: CIImage, size: CGSize)?)?
     private var insetCache: (key: InsetKey, mask: CIImage?, border: CIImage?)?
     private var cardCache: (card: BeRightBackCard, buffer: CVPixelBuffer)?
+    /// The safe rectangle for the last safe area seen; recomputed only when
+    /// the choice changes, which is once per settings change at most.
+    private var safeRectCache: (area: SafeArea, rect: CGRect) = (.widescreen, FrameProcessor.output)
 
     private struct InsetKey: Equatable {
         let rect: CGRect
@@ -99,6 +110,15 @@ final class FrameProcessor {
         if pool == nil {
             log.error("could not create the output pixel buffer pool; no frames will be rendered")
         }
+        // Fixed for the life of the processor: the bands are always darkened
+        // by the same amount, so the matrix is set once rather than per frame.
+        let keep = Self.bandBrightness
+        bandDarken.rVector = CIVector(x: keep, y: 0, z: 0, w: 0)
+        bandDarken.gVector = CIVector(x: 0, y: keep, z: 0, w: 0)
+        bandDarken.bVector = CIVector(x: 0, y: 0, z: keep, w: 0)
+        bandDarken.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        bandDarken.biasVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+        bandBlur.radius = Self.bandBlurRadius
     }
 
     // MARK: Live frames
@@ -113,8 +133,11 @@ final class FrameProcessor {
         // Y=16, red Y=63 — which is exactly what the tag says.
         CamCycleConstants.attachColorMetadata(to: destination)
 
+        let safeArea = safeRect(for: settings.framing.safeArea)
         let source = CIImage(cvPixelBuffer: input.source)
-        let (framedSource, framing) = framed(source, preset: settings.camera, into: Self.output)
+        let (framedSource, framing) = settings.framing.isFitActive
+            ? fitted(source, preset: settings.camera, into: safeArea, fill: settings.framing.fill)
+            : framed(source, preset: settings.camera, into: Self.output)
         var image = framedSource
 
         if !settings.color.isIdentity {
@@ -130,10 +153,11 @@ final class FrameProcessor {
         if settings.overlay.enabled, let overlay = input.overlay,
             (input.now - overlay.hostTime).seconds < Self.overlayStaleness
         {
-            image = composited(overlay: overlay, layout: settings.overlay, over: image)
+            image = composited(overlay: overlay, layout: settings.overlay, safeArea: safeArea, over: image)
         }
         if settings.nameTag.enabled, let tag = nameTag(settings.nameTag) {
-            let origin = FrameGeometry.tagOrigin(position: settings.nameTag.position, tagSize: tag.size, output: Self.output)
+            let origin = FrameGeometry.tagOrigin(
+                position: settings.nameTag.position, tagSize: tag.size, safeArea: safeArea, output: Self.output)
             image = tag.image
                 .transformed(by: CGAffineTransform(translationX: origin.x, y: origin.y))
                 .composited(over: image)
@@ -173,18 +197,52 @@ final class FrameProcessor {
 
     // MARK: Stages
 
+    /// The safe rectangle for `area`, from the cache unless the choice changed.
+    private func safeRect(for area: SafeArea) -> CGRect {
+        if safeRectCache.area != area {
+            safeRectCache = (area, area.rect(in: Self.output))
+        }
+        return safeRectCache.rect
+    }
+
     /// The source placed into `output` under `preset`, over black only when
     /// the framed image does not cover the output, with the transform used so
     /// a mask can be placed identically.
     private func framed(
-        _ source: CIImage, preset: CameraPreset, into output: CGRect
+        _ source: CIImage, preset: CameraPreset, into output: CGRect, fitsWhole: Bool = false
     ) -> (image: CIImage, transform: CGAffineTransform) {
-        let transform = FrameGeometry.framing(sourceExtent: source.extent, preset: preset, output: output)
+        let transform = FrameGeometry.framing(
+            sourceExtent: source.extent, preset: preset, output: output, fitsWhole: fitsWhole)
         let image = source.transformed(by: transform).cropped(to: output)
-        guard FrameGeometry.coversOutput(sourceExtent: source.extent, preset: preset, output: output) else {
+        guard
+            FrameGeometry.coversOutput(
+                sourceExtent: source.extent, preset: preset, output: output, fitsWhole: fitsWhole)
+        else {
             return (image.composited(over: black.cropped(to: output)), transform)
         }
         return (image, transform)
+    }
+
+    /// Fit mode: the whole picture inside `safeArea`, letterboxed there if its
+    /// shape demands it, over bands that fill the rest of the frame. The
+    /// blurred band is one half-resolution gaussian of the aspect-filled
+    /// frame, built once here and never per element; black costs nothing.
+    private func fitted(
+        _ source: CIImage, preset: CameraPreset, into safeArea: CGRect, fill: SafeAreaFill
+    ) -> (image: CIImage, transform: CGAffineTransform) {
+        let picture = framed(source, preset: preset, into: safeArea, fitsWhole: true)
+        let backdrop: CIImage
+        switch fill {
+        case .black:
+            backdrop = black.cropped(to: Self.output)
+        case .blurred:
+            let full = framed(source, preset: preset, into: Self.output).image
+            bandBlur.inputImage = full.clampedToExtent().transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+            let blurred = (bandBlur.outputImage ?? full).transformed(by: CGAffineTransform(scaleX: 2, y: 2))
+            bandDarken.inputImage = blurred
+            backdrop = (bandDarken.outputImage ?? blurred).cropped(to: Self.output)
+        }
+        return (picture.image.composited(over: backdrop), picture.transform)
     }
 
     private func adjusted(_ image: CIImage, _ color: ColorAdjustments) -> CIImage {
@@ -251,8 +309,10 @@ final class FrameProcessor {
         return blurBlend.outputImage ?? image
     }
 
-    private func composited(overlay: OverlayFrame, layout: OverlayLayout, over base: CIImage) -> CIImage {
-        let inset = FrameGeometry.insetRect(layout: layout, output: Self.output)
+    private func composited(
+        overlay: OverlayFrame, layout: OverlayLayout, safeArea: CGRect, over base: CIImage
+    ) -> CIImage {
+        let inset = FrameGeometry.insetRect(layout: layout, safeArea: safeArea, output: Self.output)
         let artwork = insetArtwork(for: inset, layout: layout)
         let source = CIImage(cvPixelBuffer: overlay.buffer)
         let framedInset = framed(source, preset: overlayCameraPreset, into: inset).image

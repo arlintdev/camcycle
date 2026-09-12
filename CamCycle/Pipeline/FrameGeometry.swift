@@ -9,10 +9,24 @@ import CoreGraphics
 /// clamped at runtime — a clamp there would make a slider stall and then jump.
 enum FrameGeometry {
 
+    /// The rectangle the camera picture is framed into and whether the whole
+    /// picture must fit inside it. The full frame, filled, unless fit mode is
+    /// on; then the safe area, fitted. Both the processor and the pan sliders
+    /// derive their geometry from this, so a drag on the preview moves the
+    /// picture by exactly the amount the processor will.
+    static func pictureFrame(framing: Framing, output: CGRect) -> (rect: CGRect, fitsWhole: Bool) {
+        guard framing.isFitActive else { return (output, false) }
+        return (framing.safeArea.rect(in: output), true)
+    }
+
     /// Maps a source image whose extent is `sourceExtent` into `output` under
     /// the preset: rotate, mirror, scale to fill (or fit), zoom, then pan.
-    static func framing(sourceExtent: CGRect, preset: CameraPreset, output: CGRect) -> CGAffineTransform {
-        let placement = Placement(sourceExtent: sourceExtent, preset: preset, output: output)
+    /// `fitsWhole` makes the base scale a fit regardless of rotation, for the
+    /// safe-area fit mode; zoom and pan still apply on top of it.
+    static func framing(
+        sourceExtent: CGRect, preset: CameraPreset, output: CGRect, fitsWhole: Bool = false
+    ) -> CGAffineTransform {
+        let placement = Placement(sourceExtent: sourceExtent, preset: preset, output: output, fitsWhole: fitsWhole)
         var transform = placement.upright
         transform = transform.concatenating(CGAffineTransform(scaleX: placement.scale, y: placement.scale))
         transform = transform.concatenating(
@@ -22,60 +36,83 @@ enum FrameGeometry {
 
     /// Half the overflow per axis in output pixels; zero means no pan on that
     /// axis. A 4:3 camera in a 16:9 output has vertical travel even at 1×.
-    static func panTravel(sourceExtent: CGRect, preset: CameraPreset, output: CGRect) -> CGSize {
-        Placement(sourceExtent: sourceExtent, preset: preset, output: output).travel
+    static func panTravel(
+        sourceExtent: CGRect, preset: CameraPreset, output: CGRect, fitsWhole: Bool = false
+    ) -> CGSize {
+        Placement(sourceExtent: sourceExtent, preset: preset, output: output, fitsWhole: fitsWhole).travel
     }
 
     /// True when the framed image covers `output` completely, so no backdrop
     /// is needed behind it.
-    static func coversOutput(sourceExtent: CGRect, preset: CameraPreset, output: CGRect) -> Bool {
-        let placement = Placement(sourceExtent: sourceExtent, preset: preset, output: output)
+    static func coversOutput(
+        sourceExtent: CGRect, preset: CameraPreset, output: CGRect, fitsWhole: Bool = false
+    ) -> Bool {
+        let placement = Placement(sourceExtent: sourceExtent, preset: preset, output: output, fitsWhole: fitsWhole)
         let tolerance: CGFloat = 0.5
         return placement.scaledSize.width >= output.width - tolerance
             && placement.scaledSize.height >= output.height - tolerance
     }
 
-    /// Where the picture-in-picture inset sits. Always 16:9 and never touching
-    /// the edge, so a rounded corner reads as a card rather than a crop.
-    static func insetRect(layout: OverlayLayout, output: CGRect, margin: CGFloat = 24) -> CGRect {
-        let width = (output.width * CGFloat(layout.sizeFraction)).rounded()
+    /// Where the picture-in-picture inset sits: anchored to a corner of
+    /// `safeArea`, sized as a fraction of its width. Always 16:9 and never
+    /// touching the edge, so a rounded corner reads as a card rather than a
+    /// crop. The margin scales with the safe area so the inset keeps its
+    /// proportions whatever the consumer shows; with the safe area equal to
+    /// `output` the result is identical to anchoring to the frame.
+    static func insetRect(
+        layout: OverlayLayout, safeArea: CGRect, output: CGRect, margin: CGFloat = 24
+    ) -> CGRect {
+        let margin = scaledMargin(margin, safeArea: safeArea, output: output)
+        let width = (safeArea.width * CGFloat(layout.sizeFraction)).rounded()
         let height = (width * 9 / 16).rounded()
         let x: CGFloat
         let y: CGFloat
         switch layout.corner {
         case .topLeading, .bottomLeading:
-            x = output.minX + margin
+            x = safeArea.minX + margin
         case .topTrailing, .bottomTrailing:
-            x = output.maxX - margin - width
+            x = safeArea.maxX - margin - width
         }
         switch layout.corner {
         case .topLeading, .topTrailing:
-            y = output.maxY - margin - height
+            y = safeArea.maxY - margin - height
         case .bottomLeading, .bottomTrailing:
-            y = output.minY + margin
+            y = safeArea.minY + margin
         }
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
-    /// Bottom-left corner of a name tag of `tagSize` at `position`.
-    static func tagOrigin(position: TagPosition, tagSize: CGSize, output: CGRect, margin: CGFloat = 32) -> CGPoint {
+    /// Bottom-left corner of a name tag of `tagSize` at `position`, anchored
+    /// to `safeArea` with the same proportional margin as the inset.
+    static func tagOrigin(
+        position: TagPosition, tagSize: CGSize, safeArea: CGRect, output: CGRect, margin: CGFloat = 32
+    ) -> CGPoint {
+        let margin = scaledMargin(margin, safeArea: safeArea, output: output)
         let x: CGFloat
         switch position {
         case .topLeading, .bottomLeading:
-            x = output.minX + margin
+            x = safeArea.minX + margin
         case .bottomCenter:
-            x = output.midX - tagSize.width / 2
+            x = safeArea.midX - tagSize.width / 2
         case .topTrailing, .bottomTrailing:
-            x = output.maxX - margin - tagSize.width
+            x = safeArea.maxX - margin - tagSize.width
         }
         let y: CGFloat
         switch position {
         case .topLeading, .topTrailing:
-            y = output.maxY - margin - tagSize.height
+            y = safeArea.maxY - margin - tagSize.height
         case .bottomLeading, .bottomCenter, .bottomTrailing:
-            y = output.minY + margin
+            y = safeArea.minY + margin
         }
         return CGPoint(x: x.rounded(), y: y.rounded())
+    }
+
+    /// A frame-space margin shrunk in proportion to the safe area's width, so
+    /// a layout inside a square looks like the widescreen layout scaled down
+    /// rather than one with oversized gaps. Unchanged when the two are equal.
+    private static func scaledMargin(_ margin: CGFloat, safeArea: CGRect, output: CGRect) -> CGFloat {
+        guard output.width > 0, safeArea.width != output.width else { return margin }
+        return (margin * safeArea.width / output.width).rounded()
     }
 
     // MARK: Shared derivation
@@ -90,7 +127,7 @@ enum FrameGeometry {
         let travel: CGSize
         let origin: CGPoint
 
-        init(sourceExtent: CGRect, preset: CameraPreset, output: CGRect) {
+        init(sourceExtent: CGRect, preset: CameraPreset, output: CGRect, fitsWhole: Bool) {
             // Rotate about the origin, then slide the rotated extent back so
             // its own origin is (0, 0). Deriving the slide from the rotated
             // rectangle keeps this right for any angle and any source origin.
@@ -110,7 +147,8 @@ enum FrameGeometry {
 
             let fillScale = max(output.width / rotatedSize.width, output.height / rotatedSize.height)
             let fitScale = min(output.width / rotatedSize.width, output.height / rotatedSize.height)
-            let base = preset.rotation.isSideways && preset.sidewaysFraming == .fit ? fitScale : fillScale
+            let fits = fitsWhole || (preset.rotation.isSideways && preset.sidewaysFraming == .fit)
+            let base = fits ? fitScale : fillScale
             let scale = base * CGFloat(preset.zoom)
             let scaled = CGSize(width: rotatedSize.width * scale, height: rotatedSize.height * scale)
             let travel = CGSize(
