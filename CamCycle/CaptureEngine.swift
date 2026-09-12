@@ -1,26 +1,40 @@
 import AVFoundation
 import CoreImage
+import CoreMedia
 import Foundation
 import os.log
 
 private let log = Logger(subsystem: CamCycleConstants.appBundleIdentifier, category: "capture")
 
-/// Captures from one physical camera at a time and pushes scaled frames into
-/// the virtual camera.
+/// Coordinates the frame pipeline: two camera feeds, the effects chain, the
+/// segmenter, the preview relay and the Be Right Back clock, all meeting on
+/// one processing queue.
 ///
-/// Switching cameras is just swapping the session's input, which is why the
-/// extension needs no control channel: it only ever sees a video stream.
-final class CaptureEngine: NSObject {
-
-    private let session = AVCaptureSession()
-    private let output = AVCaptureVideoDataOutput()
-    private let sessionQueue = DispatchQueue(label: "dev.arlint.CamCycle.session")
-    private let frameQueue = DispatchQueue(
-        label: "dev.arlint.CamCycle.frames", qos: .userInitiated)
+/// There is still exactly one hop between a camera frame and the sink. Every
+/// stage runs synchronously on the processing queue or hands its result over
+/// through a latest-wins slot; nothing is queued between stages, so latency is
+/// bounded at one render and a slow render makes AVFoundation drop the next
+/// frame rather than letting a backlog build.
+///
+/// Main-thread API. Everything that touches the processor is dispatched onto
+/// the processing queue, which is what lets the processor stay lock-free.
+final class CaptureEngine {
 
     private let sink: VirtualCameraSink
-    private let ciContext = CIContext(options: [.cacheIntermediates: false])
-    private var scaledBufferPool: CVPixelBufferPool?
+
+    private let processingQueue = DispatchQueue(label: "dev.arlint.CamCycle.frames", qos: .userInitiated)
+    private let overlayFrameQueue = DispatchQueue(label: "dev.arlint.CamCycle.frames.overlay", qos: .userInitiated)
+
+    private let mainFeed: CameraFeed
+    private let overlayFeed: CameraFeed
+    private let processor = FrameProcessor()
+    private let health = PipelineHealth()
+    private let segmenter: PersonSegmenter
+    private let relay = PreviewRelay()
+    private var ticker: FrameTicker?
+
+    private let settingsSlot = LatestValue(EffectSettings())
+    private let overlaySlot = LatestValue<OverlayFrame?>(nil)
 
     /// Sent with every frame. Built from the same constants as the format the
     /// extension advertises, so the two are identical rather than merely
@@ -28,35 +42,34 @@ final class CaptureEngine: NSObject {
     /// extension the advertised description does not have.
     private lazy var formatDescription = CamCycleConstants.makeFormatDescription()
 
-    private var currentInput: AVCaptureDeviceInput?
-    private(set) var currentDevice: AVCaptureDevice?
-
-    /// Mirrors the outgoing image. Off by default: most conferencing apps
-    /// already mirror your self-view while sending an unmirrored picture.
-    var isMirrored = false
-
-    /// When paused the session is stopped, which releases the physical camera
-    /// entirely — the indicator light goes out and other apps can claim it.
-    /// The selected device is remembered so resuming needs no reconfiguration.
-    ///
-    /// Private because it is only ever touched on the session queue; the value
-    /// the UI shows is `AppModel.isPaused`, which drives this.
+    // Confined to the processing queue.
+    private var applied = EffectSettings()
     private var isPaused = false
 
     init(sink: VirtualCameraSink) {
         self.sink = sink
-        super.init()
+        segmenter = PersonSegmenter(health: health)
+        mainFeed = CameraFeed(
+            name: "main", sessionQueueLabel: "dev.arlint.CamCycle.session",
+            deliveryQueue: processingQueue, preferredPreset: nil)
+        // 720p when the camera offers it: a 40 % inset is under 512 px wide
+        // but must stay 16:9, and VGA would crop the field of view.
+        overlayFeed = CameraFeed(
+            name: "overlay", sessionQueueLabel: "dev.arlint.CamCycle.session.overlay",
+            deliveryQueue: overlayFrameQueue, preferredPreset: .hd1280x720)
 
-        // Ask the camera for the format the virtual camera emits. Built-in
-        // cameras and most webcams produce 420v natively, so this avoids a
-        // BGRA conversion in AVFoundation that CoreImage would only have to
-        // undo; for a camera that cannot, AVFoundation converts on our behalf.
-        output.videoSettings = [
-            kCVPixelBufferPixelFormatTypeKey as String: CamCycleConstants.pixelFormat
-        ]
-        output.alwaysDiscardsLateVideoFrames = true
-        output.setSampleBufferDelegate(self, queue: frameQueue)
+        mainFeed.onFrame = { [weak self] buffer, _ in self?.handleMainFrame(buffer) }
+        overlayFeed.onFrame = { [overlaySlot] buffer, _ in
+            overlaySlot.store(OverlayFrame(buffer: buffer, hostTime: CMClockGetTime(CMClockGetHostTimeClock())))
+        }
+        ticker = FrameTicker(queue: processingQueue, frameRate: CamCycleConstants.frameRate) { [weak self] in
+            self?.emitBeRightBackFrame()
+        }
     }
+
+    /// The layer the window hosts. Frames reach it only while
+    /// `setPreviewActive(true)` holds.
+    var previewLayer: AVSampleBufferDisplayLayer { relay.layer }
 
     // MARK: Permission
 
@@ -75,169 +88,147 @@ final class CaptureEngine: NSObject {
         }
     }
 
-    // MARK: Device selection
+    // MARK: Cameras
 
     func use(_ device: AVCaptureDevice?) {
-        sessionQueue.async {
-            self.session.beginConfiguration()
-
-            if let currentInput = self.currentInput {
-                self.session.removeInput(currentInput)
-                self.currentInput = nil
-                self.currentDevice = nil
-            }
-
-            defer {
-                self.session.commitConfiguration()
-                self.updateRunState()
-            }
-
-            guard let device else {
-                log.info("no camera selected")
-                return
-            }
-
-            do {
-                let input = try AVCaptureDeviceInput(device: device)
-                guard self.session.canAddInput(input) else {
-                    log.error("cannot add input for \(device.localizedName, privacy: .public)")
-                    return
-                }
-                self.session.addInput(input)
-                self.currentInput = input
-                self.currentDevice = device
-                log.info("now capturing from \(device.localizedName, privacy: .public)")
-            } catch {
-                log.error(
-                    "failed to open \(device.localizedName, privacy: .public): \(error.localizedDescription, privacy: .public)"
-                )
-            }
-
-            if !self.session.outputs.contains(self.output), self.session.canAddOutput(self.output) {
-                self.session.addOutput(self.output)
-            }
-        }
+        // A mask of the previous camera's frame would cut a silhouette out of
+        // the wrong picture.
+        processingQueue.async { self.segmenter.clear() }
+        mainFeed.use(device)
     }
 
+    /// Nil releases the overlay camera and removes the inset.
+    func useOverlay(_ device: AVCaptureDevice?) {
+        overlaySlot.store(nil)
+        overlayFeed.use(device)
+    }
+
+    /// Stops both sessions, which releases every camera. Be Right Back keeps
+    /// emitting its card through the ticker regardless.
     func setPaused(_ paused: Bool) {
-        sessionQueue.async {
-            guard self.isPaused != paused else { return }
+        mainFeed.setPaused(paused)
+        overlayFeed.setPaused(paused)
+        processingQueue.async {
             self.isPaused = paused
-            log.info("capture \(paused ? "paused" : "resumed", privacy: .public)")
-            self.updateRunState()
+            guard paused else { return }
+            self.relay.flush()
+            self.overlaySlot.store(nil)
         }
     }
 
-    private func updateRunState() {
-        let shouldRun = currentInput != nil && !isPaused
-        if shouldRun, !session.isRunning {
-            session.startRunning()
-        } else if !shouldRun, session.isRunning {
-            session.stopRunning()
+    // MARK: Settings
+
+    /// The frame after this call sees `settings`. Transitions that need more
+    /// than a new snapshot — the Be Right Back clock, the segmenter's state —
+    /// are worked out on the processing queue against the last applied value.
+    func apply(_ settings: EffectSettings, overlayCameraPreset: CameraPreset) {
+        settingsSlot.store(settings)
+        processingQueue.async {
+            let previous = self.applied
+            self.applied = settings
+            self.processor.overlayCameraPreset = overlayCameraPreset
+
+            if previous.beRightBack.active != settings.beRightBack.active {
+                // Either way the preview must not keep the last frame of the
+                // other mode looking current.
+                self.relay.flush()
+                if settings.beRightBack.active {
+                    self.segmenter.clear()
+                    self.ticker?.start()
+                } else {
+                    self.ticker?.stop()
+                }
+            }
+
+            if previous.blur.enabled != settings.blur.enabled
+                || previous.blur.activeQuality != settings.blur.activeQuality
+            {
+                self.segmenter.clear()
+                self.segmenter.setQuality(settings.blur.activeQuality)
+            }
         }
+    }
+
+    func setBeRightBackImage(_ image: CGImage?) {
+        processingQueue.async { self.processor.beRightBackImage = image }
+    }
+
+    func setPreviewActive(_ active: Bool) {
+        relay.setActive(active)
+    }
+
+    func snapshotStats() -> PipelineStats {
+        health.snapshot()
     }
 
     func stop() {
-        sessionQueue.async {
-            if self.session.isRunning { self.session.stopRunning() }
-        }
+        mainFeed.stop()
+        overlayFeed.stop()
+        processingQueue.async { self.ticker?.stop() }
     }
 
-    // MARK: Scaling
+    // MARK: Processing queue
 
-    /// The RGB space frames are matched into before CoreImage applies the
-    /// YCbCr matrix. BT.709 rather than sRGB: the two share primaries but not
-    /// transfer curves, and the buffer is tagged 709, so this is the one space
-    /// that makes the tag true.
-    private static let outputColorSpace = CGColorSpace(name: CGColorSpace.itur_709)
-
-    /// Renders `source` into a 1280x720 420v buffer, aspect-filled and centred,
-    /// because the extension advertises exactly one format to its clients.
-    ///
-    /// CoreImage writes biplanar YCbCr directly, so there is no BGRA
-    /// intermediate. `CIImage(cvPixelBuffer:)` reads the camera's own format —
-    /// 420v or otherwise — using the buffer's attachments, so the input format
-    /// is whatever AVFoundation found cheapest to deliver.
-    private func scaled(_ source: CVPixelBuffer) -> CVPixelBuffer? {
-        let targetWidth = CGFloat(CamCycleConstants.frameWidth)
-        let targetHeight = CGFloat(CamCycleConstants.frameHeight)
-
-        if scaledBufferPool == nil {
-            var pool: CVPixelBufferPool?
-            CVPixelBufferPoolCreate(
-                kCFAllocatorDefault, nil,
-                CamCycleConstants.pixelBufferPoolAttributes as CFDictionary, &pool)
-            scaledBufferPool = pool
-        }
-        guard let scaledBufferPool else { return nil }
-
-        var destination: CVPixelBuffer?
-        guard
-            CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, scaledBufferPool, &destination)
-                == kCVReturnSuccess,
-            let destination
-        else { return nil }
-
-        // Tagged before rendering rather than after, so nothing that looks at
-        // the buffer ever sees it untagged. CoreImage encodes BT.709 video
-        // range into a 720p 420v destination — measured: white Y=235, black
-        // Y=16, red Y=63 — which is exactly what the tag says.
-        CamCycleConstants.attachColorMetadata(to: destination)
-
-        var image = CIImage(cvPixelBuffer: source)
-        let extent = image.extent
-
-        if isMirrored {
-            image =
-                image
-                .transformed(by: CGAffineTransform(scaleX: -1, y: 1))
-                .transformed(by: CGAffineTransform(translationX: extent.width, y: 0))
+    private func handleMainFrame(_ source: CVPixelBuffer) {
+        let settings = settingsSlot.peek()
+        guard !isPaused, !settings.beRightBack.active else { return }
+        guard sink.state == .connected || relay.isActive else {
+            health.recordIdle()
+            return
         }
 
-        let scale = max(targetWidth / extent.width, targetHeight / extent.height)
-        image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        image = image.transformed(
-            by: CGAffineTransform(
-                translationX: (targetWidth - extent.width * scale) / 2,
-                y: (targetHeight - extent.height * scale) / 2))
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        if settings.blur.enabled {
+            segmenter.submit(source, at: now)
+        }
 
-        ciContext.render(
-            image,
-            to: destination,
-            bounds: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight),
-            colorSpace: Self.outputColorSpace)
-        return destination
+        let started = DispatchTime.now().uptimeNanoseconds
+        let input = FrameInput(
+            source: source, overlay: overlaySlot.peek(), mask: segmenter.latestMask(), now: now)
+        guard let output = processor.render(input, settings: settings) else {
+            health.recordPoolExhausted()
+            return
+        }
+        emit(output, at: now)
+        health.recordFrame(
+            renderNanoseconds: DispatchTime.now().uptimeNanoseconds - started,
+            overlayAge: input.overlay.map { now - $0.hostTime },
+            maskAge: input.mask.map { now - $0.capturedAt })
     }
-}
 
-// MARK: - AVCaptureVideoDataOutputSampleBufferDelegate
+    private func emitBeRightBackFrame() {
+        let settings = settingsSlot.peek()
+        guard settings.beRightBack.active, sink.state == .connected || relay.isActive else { return }
+        guard let frame = processor.beRightBackFrame(settings.beRightBack) else { return }
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        emit(frame, at: now)
+        health.recordFrame(renderNanoseconds: 0, overlayAge: nil, maskAge: nil)
+    }
 
-extension CaptureEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
-
-    func captureOutput(
-        _ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
-        from connection: AVCaptureConnection
-    ) {
-        guard sink.state == .connected else { return }
-        guard let source = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        guard let scaledBuffer = scaled(source) else { return }
+    /// One processed frame to both consumers: the extension's sink, exactly
+    /// as 1.8 sent it, and the preview relay, which ignores it when inactive.
+    private func emit(_ buffer: CVPixelBuffer, at hostTime: CMTime) {
         guard let description = formatDescription else { return }
 
-        let hostTime = CMClockGetTime(CMClockGetHostTimeClock())
-        var timing = CMSampleTimingInfo(
-            duration: CamCycleConstants.frameDuration,
-            presentationTimeStamp: hostTime,
-            decodeTimeStamp: .invalid)
+        if sink.state == .connected {
+            var timing = CMSampleTimingInfo(
+                duration: CamCycleConstants.frameDuration,
+                presentationTimeStamp: hostTime,
+                decodeTimeStamp: .invalid)
+            var outgoing: CMSampleBuffer?
+            let status = CMSampleBufferCreateReadyWithImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: buffer,
+                formatDescription: description,
+                sampleTiming: &timing,
+                sampleBufferOut: &outgoing)
+            if status == noErr, let outgoing {
+                sink.send(outgoing)
+            } else {
+                log.error("could not wrap a frame for the sink: \(status)")
+            }
+        }
 
-        var outgoing: CMSampleBuffer?
-        let status = CMSampleBufferCreateReadyWithImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: scaledBuffer,
-            formatDescription: description,
-            sampleTiming: &timing,
-            sampleBufferOut: &outgoing)
-        guard status == noErr, let outgoing else { return }
-
-        sink.send(outgoing)
+        relay.enqueue(buffer, hostTime: hostTime, formatDescription: description)
     }
 }

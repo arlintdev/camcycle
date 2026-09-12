@@ -6,11 +6,15 @@ import ServiceManagement
 
 /// The one object every piece of UI reads from and every action goes through.
 ///
-/// The menu and the settings window show identical state because both observe
-/// this and nothing else. Whatever the components underneath change lands in a
+/// The menu and the window show identical state because both observe this
+/// and nothing else. Whatever the components underneath change lands in a
 /// published property here, and anything the user can do is an intent method
-/// here, so the two front ends cannot drift. Main thread only: every callback
+/// here, so the front ends cannot drift. Main thread only: every callback
 /// wired below is delivered on main.
+///
+/// Effects, presets, overlay, Be Right Back and preview intents live in
+/// `AppModel+Effects.swift`, shortcut recording and rebinding in
+/// `AppModel+Shortcuts.swift`; the state they write is declared here.
 final class AppModel: ObservableObject {
 
     enum GameModeOutcome: Equatable {
@@ -50,51 +54,128 @@ final class AppModel: ObservableObject {
     /// Authoritative. The capture engine applies it on its own queue, so the UI
     /// must never read the engine's copy back — it lags.
     @Published private(set) var isPaused = false
-    @Published private(set) var isMirrored: Bool
     @Published private(set) var isAutoSwitching = false
     @Published private(set) var autoSwitchInterval: TimeInterval = 30
+    @Published private(set) var nextAutoSwitchDate: Date?
     @Published private(set) var isGameModeEnabled = false
     @Published private(set) var isOpenAtLoginEnabled = false
     @Published private(set) var cameraAuthorization: AVAuthorizationStatus
     @Published private(set) var hasAccessibilityPermission = false
 
+    // Written only by the intents in `AppModel+Effects.swift`.
+
+    /// The composed value the pipeline runs: the selected camera's preset plus
+    /// the global settings and this session's flags.
+    @Published var effects: EffectSettings
+    /// `effects.camera.isMirrored`, kept as its own property for the menu.
+    @Published var isMirrored: Bool
+    /// `effects.beRightBack.active`.
+    @Published var isBeRightBack = false
+    /// The overlay camera as a device, or nil when none is chosen or it is
+    /// not connected right now.
+    @Published var overlayCamera: AVCaptureDevice?
+    @Published var beRightBackImage: CGImage?
+    /// The stored image could not be read at launch; the card shows the
+    /// solid version until the user chooses again.
+    @Published var beRightBackImageUnavailable = false
+    @Published var pipelineStats = PipelineStats()
+    /// The degradation policy stepped blur down to keep the frame rate.
+    @Published var blurQualityReduced = false
+    @Published var isPreviewActive = false
+    @Published var startHidden: Bool
+    @Published var followsSystemAppearance: Bool
+
+    // Written only by the intents in `AppModel+Shortcuts.swift`.
+
+    /// Mirrors `HotKeyManager.bindings.current`, the one shortcut table.
+    @Published var shortcuts: ShortcutBindings
+    /// Combinations another app registered first; empty in game mode, where
+    /// the event tap sees every keystroke regardless.
+    @Published var unavailableShortcuts: Set<ShortcutAction> = []
+    /// The action whose recorder is open, while both delivery mechanisms are
+    /// suspended so the keystroke is captured rather than acted on.
+    @Published var recordingShortcut: ShortcutAction?
+
     var cameraAccessGranted: Bool { cameraAuthorization == .authorized }
     var bundledExtensionVersion: ExtensionVersion? { extensionMonitor.bundledVersion }
 
+    /// The window hosts this; frames reach it only while the preview is active.
+    var previewLayer: AVSampleBufferDisplayLayer { capture.previewLayer }
+
     // MARK: Components
 
-    private let catalog = CameraCatalog()
-    private let sink = VirtualCameraSink()
-    private let capture: CaptureEngine
+    let catalog = CameraCatalog()
+    let sink = VirtualCameraSink()
+    let capture: CaptureEngine
+    let effectsStore = EffectSettingsStore()
     private let extensionManager = SystemExtensionManager()
     private let extensionMonitor: ExtensionStatusMonitor
 
+    /// Per-camera framing keyed by `AVCaptureDevice.uniqueID`; a camera is
+    /// present only once the user has changed something for it.
+    var presets: [String: CameraPreset]
+    /// The camera the composed preset belongs to, so a swap with the overlay
+    /// camera knows what it is swapping with.
+    var mainCameraID: String?
+    /// The device the overlay feed was last given, to avoid reopening it.
+    var overlayFeedDeviceID: String?
+    var statsTimer: Timer?
+    var slowBlurSamples = 0
+
     private lazy var autoSwitcher = AutoSwitcher { [weak self] in
-        self?.catalog.selectNextInRotation()
+        guard let self else { return }
+        self.catalog.selectNextInRotation(skipping: self.overlaySkipSet)
     }
     private lazy var gameModeHotKeys = GameModeHotKeys { [weak self] action in
         self?.perform(action)
     }
-    private var hotKeys: HotKeyManager?
+    /// Nil while game mode owns the combinations.
+    private var hotKeys: HotKeyManager? {
+        didSet { unavailableShortcuts = hotKeys?.unavailable ?? [] }
+    }
 
     private var rotationWasRunningBeforePause = false
     private var cancellables: Set<AnyCancellable> = []
     private var observers: [NSObjectProtocol] = []
 
-    private static let mirrorDefaultsKey = "MirrorOutgoingImage"
     private static let gameModeDefaultsKey = "ShortcutsWorkInGames"
+    static let startHiddenDefaultsKey = "StartHidden"
+    static let followsSystemAppearanceDefaultsKey = "AppearanceFollowsSystem"
 
     init() {
+        let defaults = UserDefaults.standard
         capture = CaptureEngine(sink: sink)
         extensionMonitor = ExtensionStatusMonitor(manager: extensionManager)
-        isMirrored = UserDefaults.standard.bool(forKey: Self.mirrorDefaultsKey)
         cameraAuthorization = AVCaptureDevice.authorizationStatus(for: .video)
-        capture.isMirrored = isMirrored
+        startHidden = defaults.bool(forKey: Self.startHiddenDefaultsKey)
+        followsSystemAppearance = defaults.bool(forKey: Self.followsSystemAppearanceDefaultsKey)
+        shortcuts = HotKeyManager.bindings.current
 
+        // Compose the first snapshot before anything runs, so the first frame
+        // from the restored camera already has that camera's framing.
+        let loadedPresets = effectsStore.loadPresets()
+        presets = loadedPresets
+        var composed = effectsStore.loadGlobal()
+        composed.beRightBack.hasImage = effectsStore.loadBookmark() != nil
+        let selectedID = catalog.selected?.uniqueID
+        composed.camera = CameraPreset.initial(legacyMirror: effectsStore.legacyMirrorDefault)
+        if let selectedID, let preset = loadedPresets[selectedID] {
+            composed.camera = preset
+        }
+        effects = composed
+        isMirrored = composed.camera.isMirrored
+        mainCameraID = selectedID
+
+        HotKeyManager.bindings.$current.assign(to: &$shortcuts)
         catalog.$cameras.assign(to: &$cameras)
         catalog.$selected.assign(to: &$selectedCamera)
         catalog.$excludedFromRotation.assign(to: &$excludedFromRotation)
-        catalog.onSelectionChange = { [weak self] device in self?.capture.use(device) }
+        catalog.onSelectionChange = { [weak self] device in self?.mainCameraChanged(to: device) }
+        // A camera coming or going may be the overlay camera.
+        catalog.$cameras
+            .dropFirst()
+            .sink { [weak self] _ in self?.syncOverlayFeed() }
+            .store(in: &cancellables)
 
         sink.onStateChange = { [weak self] state in
             self?.sinkState = state
@@ -125,8 +206,12 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             self.isAutoSwitching = self.autoSwitcher.isRunning
             self.autoSwitchInterval = self.autoSwitcher.interval
+            self.nextAutoSwitchDate = self.autoSwitcher.nextSwitchDate
         }
         autoSwitchInterval = autoSwitcher.interval
+
+        capture.apply(effects, overlayCameraPreset: overlayCameraPreset)
+        syncOverlayFeed()
     }
 
     deinit {
@@ -138,13 +223,15 @@ final class AppModel: ObservableObject {
     func start() {
         sink.start()
 
-        hotKeys = HotKeyManager(perform: { [weak self] in self?.perform($0) })
+        hotKeys = makeHotKeyManager()
         if UserDefaults.standard.bool(forKey: Self.gameModeDefaultsKey) {
             setGameMode(true, prompting: false)
         }
 
         autoSwitcher.restoreIfPreviouslyRunning()
         refreshEnvironment()
+        restoreBeRightBackImage()
+        updateStatsSampling()
 
         capture.requestAccess { [weak self] granted in
             guard let self else { return }
@@ -152,6 +239,7 @@ final class AppModel: ObservableObject {
             if granted {
                 self.catalog.refresh()
                 self.capture.use(self.catalog.selected)
+                self.syncOverlayFeed()
             }
         }
 
@@ -166,8 +254,11 @@ final class AppModel: ObservableObject {
     func stop() {
         // The rotation is deliberately left as it is: stopping it would record
         // "off" and defeat restoring it at the next launch.
+        statsTimer?.invalidate()
+        statsTimer = nil
         capture.stop()
         sink.stop()
+        effectsStore.flush()
     }
 
     /// Re-reads everything that lives outside the process.
@@ -178,6 +269,7 @@ final class AppModel: ObservableObject {
             if authorization == .authorized {
                 catalog.refresh()
                 capture.use(catalog.selected)
+                syncOverlayFeed()
             }
         }
         hasAccessibilityPermission = GameModeHotKeys.hasAccessibilityPermission
@@ -209,16 +301,13 @@ final class AppModel: ObservableObject {
         if autoSwitcher.isRunning { autoSwitcher.stop() }
     }
 
+    /// Skips the overlay camera: landing on it would only swap the two.
     func cycle() {
-        catalog.selectNext()
+        catalog.selectNext(skipping: overlaySkipSet)
     }
 
     func isSelected(_ device: AVCaptureDevice) -> Bool {
         device.uniqueID == selectedCamera?.uniqueID
-    }
-
-    func shortcutLabel(forCameraAt position: Int) -> String? {
-        position <= 9 ? HotKeyManager.selectShortcutLabel(position) : nil
     }
 
     // MARK: Rotation membership
@@ -257,7 +346,7 @@ final class AppModel: ObservableObject {
         if !autoSwitcher.isRunning { autoSwitcher.start() }
     }
 
-    // MARK: Pause and mirror
+    // MARK: Pause
 
     func togglePause() {
         setPaused(!isPaused)
@@ -282,23 +371,12 @@ final class AppModel: ObservableObject {
         capture.setPaused(paused)
     }
 
-    func setMirror(_ mirrored: Bool) {
-        guard mirrored != isMirrored else { return }
-        isMirrored = mirrored
-        capture.isMirrored = mirrored
-        UserDefaults.standard.set(mirrored, forKey: Self.mirrorDefaultsKey)
-    }
-
-    func toggleMirror() {
-        setMirror(!isMirrored)
-    }
-
     // MARK: Shortcuts
 
     /// Shared by both shortcut mechanisms so their behaviour cannot diverge.
-    private func perform(_ action: HotKeyManager.Action) {
+    private func perform(_ action: ShortcutAction) {
         switch action {
-        case .select(let position):
+        case .selectCamera(let position):
             selectCamera(at: position)
         case .cycleNext:
             cycle()
@@ -306,7 +384,30 @@ final class AppModel: ObservableObject {
             toggleAutoSwitch()
         case .togglePause:
             togglePause()
+        case .toggleBeRightBack:
+            toggleBeRightBack()
         }
+    }
+
+    /// A Carbon manager wired to this model. Its registration failures land in
+    /// `unavailableShortcuts`, and it starts suspended if a recorder is open
+    /// right now, so switching game mode mid-recording cannot steal the keys.
+    private func makeHotKeyManager() -> HotKeyManager {
+        let manager = HotKeyManager(perform: { [weak self] in self?.perform($0) })
+        manager.onUnavailableChange = { [weak self] unavailable in self?.unavailableShortcuts = unavailable }
+        if isRecordingShortcut { manager.suspend() }
+        return manager
+    }
+
+    /// While a shortcut is being recorded neither mechanism may act on the
+    /// keystroke. Called by `AppModel+Shortcuts.swift`.
+    func setShortcutDeliverySuspended(_ suspended: Bool) {
+        if suspended {
+            hotKeys?.suspend()
+        } else {
+            hotKeys?.resume()
+        }
+        gameModeHotKeys.isSuspended = suspended
     }
 
     /// Full-screen games capture the keyboard, so the Carbon hot keys never
@@ -323,7 +424,7 @@ final class AppModel: ObservableObject {
         guard enabled else {
             gameModeHotKeys.stop()
             if hotKeys == nil {
-                hotKeys = HotKeyManager(perform: { [weak self] in self?.perform($0) })
+                hotKeys = makeHotKeyManager()
             }
             UserDefaults.standard.set(false, forKey: Self.gameModeDefaultsKey)
             isGameModeEnabled = false
@@ -337,11 +438,12 @@ final class AppModel: ObservableObject {
             return .needsAccessibilityPermission
         }
 
-        hotKeys?.unregisterAll()
+        // Releasing the manager unregisters its combinations so the tap can
+        // own them; only one mechanism may at a time.
         hotKeys = nil
 
         guard gameModeHotKeys.start() else {
-            hotKeys = HotKeyManager(perform: { [weak self] in self?.perform($0) })
+            hotKeys = makeHotKeyManager()
             UserDefaults.standard.set(false, forKey: Self.gameModeDefaultsKey)
             isGameModeEnabled = false
             return .tapUnavailable
@@ -410,7 +512,7 @@ final class AppModel: ObservableObject {
 
     // MARK: Wording
 
-    /// The menu's top line and the settings window's summary.
+    /// The menu's top line and the window's summary.
     var statusHeadline: String {
         switch extensionStatus {
         case .working(let message):
@@ -423,7 +525,7 @@ final class AppModel: ObservableObject {
             if let failure = extensionRequestFailureDescription {
                 return "Camera extension not installed — \(failure)"
             }
-            return "Camera extension not installed"
+            return notInstalledHeadline
         case .uninstalling:
             return "Camera extension is removed when you restart the Mac"
         case .disabled:
@@ -436,16 +538,25 @@ final class AppModel: ObservableObject {
     private var feedHeadline: String {
         switch sinkState {
         case .connected:
+            if isBeRightBack {
+                return isPaused ? "Be Right Back — no camera in use" : "Be Right Back — sending your card"
+            }
             if isPaused { return "Paused — no camera in use" }
-            return "Feeding “CamCycle” from \(selectedCamera?.localizedName ?? "no camera")"
+            return "Feeding “CamCycle” from \(selectedCamera?.displayName ?? "no camera")"
         case .deviceOnly:
             return "Camera extension installed, but not receiving video"
         case .notFound:
             if case .installed = extensionStatus {
                 return "Camera extension installed, but not receiving video"
             }
-            return "Camera extension not installed"
+            return notInstalledHeadline
         }
+    }
+
+    /// With the window open the pipeline runs for the preview alone, and the
+    /// top line should say that rather than imply nothing is happening.
+    private var notInstalledHeadline: String {
+        isPreviewActive ? "Preview only — camera extension not installed" : "Camera extension not installed"
     }
 
     /// What sysextd holds, with versions.
@@ -483,8 +594,9 @@ final class AppModel: ObservableObject {
     var feedDescription: String {
         switch sinkState {
         case .connected:
+            if isBeRightBack { return "Sending the Be Right Back card" }
             if isPaused { return "Paused" }
-            return "Feeding from \(selectedCamera?.localizedName ?? "no camera")"
+            return "Feeding from \(selectedCamera?.displayName ?? "no camera")"
         case .deviceOnly:
             return "Installed, but not receiving video"
         case .notFound:
@@ -501,5 +613,45 @@ final class AppModel: ObservableObject {
         case .notDetermined: return "Not yet requested"
         @unknown default: return "Unknown"
         }
+    }
+
+    /// The app's own version, as the About card and diagnostics show it.
+    var appVersionDescription: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(short) (\(build))"
+    }
+
+    /// Everything a bug report needs, in one paste. No device identifiers
+    /// beyond camera names, and nothing the window does not already show.
+    var diagnosticSummary: String {
+        let effectsOn = [
+            effects.color.isIdentity ? nil : "colour",
+            effects.blur.enabled ? "blur \(effects.blur.activeQuality.rawValue)" : nil,
+            effects.nameTag.enabled ? "name tag" : nil,
+            effects.overlay.enabled ? "overlay" : nil,
+            effects.camera.zoom > 1 ? "zoom \(ValueFormat.multiplier(effects.camera.zoom))" : nil,
+            effects.camera.rotation == .degrees0 ? nil : "rotation \(effects.camera.rotation.rawValue)°",
+            effects.camera.isMirrored ? "mirror" : nil,
+        ].compactMap { $0 }
+        let lines = [
+            "CamCycle \(appVersionDescription)",
+            "Bundled extension: \(bundledExtensionVersion.map(String.init(describing:)) ?? "missing")",
+            "Extension: \(extensionDescription)",
+            "Virtual camera: \(feedDescription)",
+            "Camera access: \(cameraAccessDescription)",
+            "Main camera: \(selectedCamera?.displayName ?? "none")",
+            "Overlay camera: \(overlayCamera?.displayName ?? "none")",
+            "Effects: \(effectsOn.isEmpty ? "none" : effectsOn.joined(separator: ", "))",
+            "Paused: \(isPaused)  Be Right Back: \(isBeRightBack)  Auto-Switch: \(isAutoSwitching)",
+            "Shortcuts in games: \(isGameModeEnabled)  Shortcut table: \(shortcutsAreDefault ? "defaults" : "customised")"
+                + (unavailableShortcuts.isEmpty
+                    ? "" : "  Unavailable: \(unavailableShortcuts.map(\.identifier).sorted().joined(separator: ", "))"),
+            "Pipeline: \(pipelineStats.framesPerSecond) fps, render \(pipelineStats.renderMilliseconds) ms"
+                + (pipelineStats.segmentationMilliseconds.map { ", segmentation \($0) ms" } ?? "")
+                + ", dropped by pool \(pipelineStats.droppedByPool)",
+        ]
+        return lines.joined(separator: "\n")
     }
 }

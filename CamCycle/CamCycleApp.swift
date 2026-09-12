@@ -1,13 +1,22 @@
-import SwiftUI
+import AppKit
 
+/// AppKit-owned entry point.
+///
+/// The window, the status item, the Dock menu and the main menu are all
+/// `AppDelegate`'s, and every one of them is AppKit; a SwiftUI `App` scene
+/// would only add a second, toolchain-dependent menu on top. Building the
+/// application here keeps the main menu's key equivalents under our control
+/// so they can mirror the shortcut table.
 @main
-struct CamCycleApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+enum CamCycleMain {
 
-    var body: some Scene {
-        // The interface is the menu bar item and the AppKit settings window,
-        // both owned by AppDelegate. `Settings` keeps SwiftUI happy without
-        // showing a window; AppDelegate intercepts ⌘, so this scene never opens.
-        Settings { EmptyView() }
+    /// `NSApplication.delegate` is unowned, so the delegate must live here.
+    private static let delegate = AppDelegate()
+
+    static func main() {
+        let app = NSApplication.shared
+        app.delegate = delegate
+        app.mainMenu = MainMenu.build(target: delegate)
+        app.run()
     }
 }

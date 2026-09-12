@@ -23,6 +23,9 @@ final class AutoSwitcher {
         didSet { UserDefaults.standard.set(isRunning, forKey: Self.enabledKey) }
     }
 
+    /// When the next switch is due, for a countdown; nil while stopped.
+    private(set) var nextSwitchDate: Date?
+
     var onChange: (() -> Void)?
 
     init(advance: @escaping () -> Void) {
@@ -41,16 +44,24 @@ final class AutoSwitcher {
         stopTimer()
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(200))
-        timer.setEventHandler { [weak self] in self?.advance() }
+        timer.setEventHandler { [weak self] in self?.tick() }
         timer.resume()
         self.timer = timer
+        nextSwitchDate = Date().addingTimeInterval(interval)
         isRunning = true
         onChange?()
     }
 
     func stop() {
         stopTimer()
+        nextSwitchDate = nil
         isRunning = false
+        onChange?()
+    }
+
+    private func tick() {
+        advance()
+        nextSwitchDate = Date().addingTimeInterval(interval)
         onChange?()
     }
 

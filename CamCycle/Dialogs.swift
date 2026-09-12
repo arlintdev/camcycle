@@ -1,7 +1,11 @@
 import AppKit
 
-/// The alerts the menu and the settings window both raise, kept in one place so
-/// the two never word the same question differently.
+/// The alerts the menus and the window both raise, kept in one place so the
+/// two never word the same question differently.
+///
+/// Each one is a sheet on the main window when that window is showing — a
+/// sheet inherits the window's appearance — and a modal alert otherwise,
+/// which is what a status-item menu with no window needs.
 enum Dialogs {
 
     /// Why game mode needs Accessibility, and the alternative that does not.
@@ -18,20 +22,21 @@ enum Dialogs {
     static let accessibilityTitle = "CamCycle needs Accessibility access"
 
     /// Shown after the system's own prompt, which says nothing about why.
-    static func explainAccessibilityRequirement() {
+    static func explainAccessibilityRequirement(in window: NSWindow?) {
         let alert = NSAlert()
         alert.messageText = accessibilityTitle
         alert.informativeText = accessibilityExplanation
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Open Accessibility Settings")
         alert.addButton(withTitle: "OK")
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn {
-            SystemSettingsPane.openAccessibility()
+        present(alert, in: window) { response in
+            if response == .alertFirstButtonReturn {
+                SystemSettingsPane.openAccessibility()
+            }
         }
     }
 
-    static func confirmRemovingExtension() -> Bool {
+    static func confirmRemovingExtension(in window: NSWindow?, completion: @escaping (Bool) -> Void) {
         let alert = NSAlert()
         alert.messageText = "Remove the CamCycle camera extension?"
         alert.informativeText =
@@ -39,12 +44,24 @@ enum Dialogs {
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
-        return alert.runModal() == .alertFirstButtonReturn
+        present(alert, in: window) { response in
+            completion(response == .alertFirstButtonReturn)
+        }
     }
 
-    static func show(_ error: Error) {
-        NSApp.activate(ignoringOtherApps: true)
-        NSAlert(error: error).runModal()
+    static func show(_ error: Error, in window: NSWindow?) {
+        present(NSAlert(error: error), in: window) { _ in }
+    }
+
+    private static func present(
+        _ alert: NSAlert, in window: NSWindow?, completion: @escaping (NSApplication.ModalResponse) -> Void
+    ) {
+        NSApp.activate()
+        if let window, window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+            alert.beginSheetModal(for: window, completionHandler: completion)
+        } else {
+            completion(alert.runModal())
+        }
     }
 }
