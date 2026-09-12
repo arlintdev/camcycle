@@ -9,8 +9,6 @@
 /* Begin PBXBuildFile section */
 		B0000015000000000000001 /* SystemSettingsPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000019000000000000001 /* SystemSettingsPane.swift */; };
 		B0000014000000000000001 /* Dialogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000018000000000000001 /* Dialogs.swift */; };
-		B0000013000000000000001 /* SettingsWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000017000000000000001 /* SettingsWindowController.swift */; };
-		B0000012000000000000001 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000016000000000000001 /* SettingsView.swift */; };
 		B0000011000000000000001 /* ExtensionStatusMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000015000000000000001 /* ExtensionStatusMonitor.swift */; };
 		B0000010000000000000001 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000014000000000000001 /* AppModel.swift */; };
 		B000000F000000000000001 /* GameModeHotKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000013000000000000001 /* GameModeHotKeys.swift */; };
@@ -28,6 +26,43 @@
 		B000000B000000000000001 /* CamCycleProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000D000000000000001 /* CamCycleProvider.swift */; };
 		B000000C000000000000001 /* CamCycleConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000000B000000000000001 /* CamCycleConstants.swift */; };
 		B000000D000000000000001 /* CamCycleExtension.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = A0000011000000000000001 /* dev.arlint.CamCycle.Extension.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		B0000016000000000000001 /* LatestValue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000001A000000000000001 /* LatestValue.swift */; };
+		B0000017000000000000001 /* EffectSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000001B000000000000001 /* EffectSettings.swift */; };
+		B0000018000000000000001 /* EffectSettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000001C000000000000001 /* EffectSettingsStore.swift */; };
+		B0000019000000000000001 /* FileBookmark.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000001D000000000000001 /* FileBookmark.swift */; };
+		B000001A000000000000001 /* FrameGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000001E000000000000001 /* FrameGeometry.swift */; };
+		B000001B000000000000001 /* PixelBufferPool.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000001F000000000000001 /* PixelBufferPool.swift */; };
+		B000001C000000000000001 /* CardRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000020000000000000001 /* CardRenderer.swift */; };
+		B000001D000000000000001 /* PersonSegmenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000021000000000000001 /* PersonSegmenter.swift */; };
+		B000001E000000000000001 /* PipelineHealth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000022000000000000001 /* PipelineHealth.swift */; };
+		B000001F000000000000001 /* PreviewRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000023000000000000001 /* PreviewRelay.swift */; };
+		B0000020000000000000001 /* FrameTicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000024000000000000001 /* FrameTicker.swift */; };
+		B0000021000000000000001 /* FrameProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000025000000000000001 /* FrameProcessor.swift */; };
+		B0000022000000000000001 /* CameraFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000026000000000000001 /* CameraFeed.swift */; };
+		B0000023000000000000001 /* AppModel+Effects.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000027000000000000001 /* AppModel+Effects.swift */; };
+		B0000024000000000000001 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000028000000000000001 /* Theme.swift */; };
+		B0000025000000000000001 /* DesignComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000029000000000000001 /* DesignComponents.swift */; };
+		B0000026000000000000001 /* AppSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000002A000000000000001 /* AppSection.swift */; };
+		B0000027000000000000001 /* WindowState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000002B000000000000001 /* WindowState.swift */; };
+		B0000028000000000000001 /* MainWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000002C000000000000001 /* MainWindowController.swift */; };
+		B0000029000000000000001 /* MainMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000002D000000000000001 /* MainMenu.swift */; };
+		B000002A000000000000001 /* StatusMenuBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000002E000000000000001 /* StatusMenuBuilder.swift */; };
+		B000002B000000000000001 /* MainWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000002F000000000000001 /* MainWindowView.swift */; };
+		B000002C000000000000001 /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000030000000000000001 /* SidebarView.swift */; };
+		B000002D000000000000001 /* PreviewPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000031000000000000001 /* PreviewPanel.swift */; };
+		B000002E000000000000001 /* CamerasPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000032000000000000001 /* CamerasPane.swift */; };
+		B000002F000000000000001 /* AutoSwitchPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000033000000000000001 /* AutoSwitchPane.swift */; };
+		B0000030000000000000001 /* ShortcutsPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000034000000000000001 /* ShortcutsPane.swift */; };
+		B0000031000000000000001 /* ExtensionStatusPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000035000000000000001 /* ExtensionStatusPane.swift */; };
+		B0000032000000000000001 /* PreferencesPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000036000000000000001 /* PreferencesPane.swift */; };
+		B0000037000000000000001 /* EffectsPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003B000000000000001 /* EffectsPane.swift */; };
+		B0000038000000000000001 /* OverlayPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003C000000000000001 /* OverlayPane.swift */; };
+		B0000039000000000000001 /* BeRightBackEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003D000000000000001 /* BeRightBackEditor.swift */; };
+		B0000033000000000000001 /* KeyCombo.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000037000000000000001 /* KeyCombo.swift */; };
+		B0000034000000000000001 /* ShortcutBindings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000038000000000000001 /* ShortcutBindings.swift */; };
+		B0000035000000000000001 /* KeyComboFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000039000000000000001 /* KeyComboFormatter.swift */; };
+		B0000036000000000000001 /* ShortcutRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003A000000000000001 /* ShortcutRecorder.swift */; };
+		B000003A000000000000001 /* AppModel+Shortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003E000000000000001 /* AppModel+Shortcuts.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -65,8 +100,6 @@
 		A0000013000000000000001 /* GameModeHotKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameModeHotKeys.swift; sourceTree = "<group>"; };
 		A0000014000000000000001 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		A0000015000000000000001 /* ExtensionStatusMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionStatusMonitor.swift; sourceTree = "<group>"; };
-		A0000016000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
-		A0000017000000000000001 /* SettingsWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowController.swift; sourceTree = "<group>"; };
 		A0000018000000000000001 /* Dialogs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dialogs.swift; sourceTree = "<group>"; };
 		A0000019000000000000001 /* SystemSettingsPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemSettingsPane.swift; sourceTree = "<group>"; };
 		A0000012000000000000001 /* AutoSwitcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoSwitcher.swift; sourceTree = "<group>"; };
@@ -80,6 +113,43 @@
 		A000000F000000000000001 /* CamCycleExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CamCycleExtension.entitlements; sourceTree = "<group>"; };
 		A0000010000000000000001 /* CamCycle.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CamCycle.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A0000011000000000000001 /* dev.arlint.CamCycle.Extension.systemextension */ = {isa = PBXFileReference; explicitFileType = "wrapper.system-extension"; includeInIndex = 0; path = dev.arlint.CamCycle.Extension.systemextension; sourceTree = BUILT_PRODUCTS_DIR; };
+		A000001A000000000000001 /* LatestValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LatestValue.swift; sourceTree = "<group>"; };
+		A000001B000000000000001 /* EffectSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EffectSettings.swift; sourceTree = "<group>"; };
+		A000001C000000000000001 /* EffectSettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EffectSettingsStore.swift; sourceTree = "<group>"; };
+		A000001D000000000000001 /* FileBookmark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileBookmark.swift; sourceTree = "<group>"; };
+		A000001E000000000000001 /* FrameGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameGeometry.swift; sourceTree = "<group>"; };
+		A000001F000000000000001 /* PixelBufferPool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PixelBufferPool.swift; sourceTree = "<group>"; };
+		A0000020000000000000001 /* CardRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardRenderer.swift; sourceTree = "<group>"; };
+		A0000021000000000000001 /* PersonSegmenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonSegmenter.swift; sourceTree = "<group>"; };
+		A0000022000000000000001 /* PipelineHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PipelineHealth.swift; sourceTree = "<group>"; };
+		A0000023000000000000001 /* PreviewRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewRelay.swift; sourceTree = "<group>"; };
+		A0000024000000000000001 /* FrameTicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameTicker.swift; sourceTree = "<group>"; };
+		A0000025000000000000001 /* FrameProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameProcessor.swift; sourceTree = "<group>"; };
+		A0000026000000000000001 /* CameraFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraFeed.swift; sourceTree = "<group>"; };
+		A0000027000000000000001 /* AppModel+Effects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Effects.swift"; sourceTree = "<group>"; };
+		A0000028000000000000001 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		A0000029000000000000001 /* DesignComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignComponents.swift; sourceTree = "<group>"; };
+		A000002A000000000000001 /* AppSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSection.swift; sourceTree = "<group>"; };
+		A000002B000000000000001 /* WindowState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowState.swift; sourceTree = "<group>"; };
+		A000002C000000000000001 /* MainWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainWindowController.swift; sourceTree = "<group>"; };
+		A000002D000000000000001 /* MainMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainMenu.swift; sourceTree = "<group>"; };
+		A000002E000000000000001 /* StatusMenuBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuBuilder.swift; sourceTree = "<group>"; };
+		A000002F000000000000001 /* MainWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainWindowView.swift; sourceTree = "<group>"; };
+		A0000030000000000000001 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
+		A0000031000000000000001 /* PreviewPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewPanel.swift; sourceTree = "<group>"; };
+		A0000032000000000000001 /* CamerasPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CamerasPane.swift; sourceTree = "<group>"; };
+		A0000033000000000000001 /* AutoSwitchPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoSwitchPane.swift; sourceTree = "<group>"; };
+		A0000034000000000000001 /* ShortcutsPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsPane.swift; sourceTree = "<group>"; };
+		A0000035000000000000001 /* ExtensionStatusPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionStatusPane.swift; sourceTree = "<group>"; };
+		A0000036000000000000001 /* PreferencesPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferencesPane.swift; sourceTree = "<group>"; };
+		A000003B000000000000001 /* EffectsPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EffectsPane.swift; sourceTree = "<group>"; };
+		A000003C000000000000001 /* OverlayPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlayPane.swift; sourceTree = "<group>"; };
+		A000003D000000000000001 /* BeRightBackEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeRightBackEditor.swift; sourceTree = "<group>"; };
+		A0000037000000000000001 /* KeyCombo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyCombo.swift; sourceTree = "<group>"; };
+		A0000038000000000000001 /* ShortcutBindings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutBindings.swift; sourceTree = "<group>"; };
+		A0000039000000000000001 /* KeyComboFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyComboFormatter.swift; sourceTree = "<group>"; };
+		A000003A000000000000001 /* ShortcutRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutRecorder.swift; sourceTree = "<group>"; };
+		A000003E000000000000001 /* AppModel+Shortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Shortcuts.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -123,14 +193,17 @@
 				A0000012000000000000001 /* AutoSwitcher.swift */,
 				A0000013000000000000001 /* GameModeHotKeys.swift */,
 				A0000014000000000000001 /* AppModel.swift */,
+				A0000027000000000000001 /* AppModel+Effects.swift */,
+				A000003E000000000000001 /* AppModel+Shortcuts.swift */,
 				A0000015000000000000001 /* ExtensionStatusMonitor.swift */,
-				A0000016000000000000001 /* SettingsView.swift */,
-				A0000017000000000000001 /* SettingsWindowController.swift */,
 				A0000018000000000000001 /* Dialogs.swift */,
 				A0000019000000000000001 /* SystemSettingsPane.swift */,
 				A0000008000000000000001 /* Assets.xcassets */,
 				A0000009000000000000001 /* Info.plist */,
 				A000000A000000000000001 /* CamCycle.entitlements */,
+				C0000006000000000000001 /* Pipeline */,
+				C0000007000000000000001 /* Window */,
+				C0000008000000000000001 /* Shortcuts */,
 			);
 			path = CamCycle;
 			sourceTree = "<group>";
@@ -161,6 +234,62 @@
 				A0000011000000000000001 /* dev.arlint.CamCycle.Extension.systemextension */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		C0000006000000000000001 /* Pipeline */ = {
+			isa = PBXGroup;
+			children = (
+				A000001A000000000000001 /* LatestValue.swift */,
+				A000001B000000000000001 /* EffectSettings.swift */,
+				A000001C000000000000001 /* EffectSettingsStore.swift */,
+				A000001D000000000000001 /* FileBookmark.swift */,
+				A000001E000000000000001 /* FrameGeometry.swift */,
+				A000001F000000000000001 /* PixelBufferPool.swift */,
+				A0000020000000000000001 /* CardRenderer.swift */,
+				A0000021000000000000001 /* PersonSegmenter.swift */,
+				A0000022000000000000001 /* PipelineHealth.swift */,
+				A0000023000000000000001 /* PreviewRelay.swift */,
+				A0000024000000000000001 /* FrameTicker.swift */,
+				A0000025000000000000001 /* FrameProcessor.swift */,
+				A0000026000000000000001 /* CameraFeed.swift */,
+			);
+			path = Pipeline;
+			sourceTree = "<group>";
+		};
+		C0000007000000000000001 /* Window */ = {
+			isa = PBXGroup;
+			children = (
+				A0000028000000000000001 /* Theme.swift */,
+				A0000029000000000000001 /* DesignComponents.swift */,
+				A000002A000000000000001 /* AppSection.swift */,
+				A000002B000000000000001 /* WindowState.swift */,
+				A000002C000000000000001 /* MainWindowController.swift */,
+				A000002D000000000000001 /* MainMenu.swift */,
+				A000002E000000000000001 /* StatusMenuBuilder.swift */,
+				A000002F000000000000001 /* MainWindowView.swift */,
+				A0000030000000000000001 /* SidebarView.swift */,
+				A0000031000000000000001 /* PreviewPanel.swift */,
+				A0000032000000000000001 /* CamerasPane.swift */,
+				A0000033000000000000001 /* AutoSwitchPane.swift */,
+				A0000034000000000000001 /* ShortcutsPane.swift */,
+				A0000035000000000000001 /* ExtensionStatusPane.swift */,
+				A0000036000000000000001 /* PreferencesPane.swift */,
+				A000003B000000000000001 /* EffectsPane.swift */,
+				A000003C000000000000001 /* OverlayPane.swift */,
+				A000003D000000000000001 /* BeRightBackEditor.swift */,
+			);
+			path = Window;
+			sourceTree = "<group>";
+		};
+		C0000008000000000000001 /* Shortcuts */ = {
+			isa = PBXGroup;
+			children = (
+				A0000037000000000000001 /* KeyCombo.swift */,
+				A0000038000000000000001 /* ShortcutBindings.swift */,
+				A0000039000000000000001 /* KeyComboFormatter.swift */,
+				A000003A000000000000001 /* ShortcutRecorder.swift */,
+			);
+			path = Shortcuts;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -266,10 +395,45 @@
 				B000000F000000000000001 /* GameModeHotKeys.swift in Sources */,
 				B0000010000000000000001 /* AppModel.swift in Sources */,
 				B0000011000000000000001 /* ExtensionStatusMonitor.swift in Sources */,
-				B0000012000000000000001 /* SettingsView.swift in Sources */,
-				B0000013000000000000001 /* SettingsWindowController.swift in Sources */,
 				B0000014000000000000001 /* Dialogs.swift in Sources */,
 				B0000015000000000000001 /* SystemSettingsPane.swift in Sources */,
+				B0000016000000000000001 /* LatestValue.swift in Sources */,
+				B0000017000000000000001 /* EffectSettings.swift in Sources */,
+				B0000018000000000000001 /* EffectSettingsStore.swift in Sources */,
+				B0000019000000000000001 /* FileBookmark.swift in Sources */,
+				B000001A000000000000001 /* FrameGeometry.swift in Sources */,
+				B000001B000000000000001 /* PixelBufferPool.swift in Sources */,
+				B000001C000000000000001 /* CardRenderer.swift in Sources */,
+				B000001D000000000000001 /* PersonSegmenter.swift in Sources */,
+				B000001E000000000000001 /* PipelineHealth.swift in Sources */,
+				B000001F000000000000001 /* PreviewRelay.swift in Sources */,
+				B0000020000000000000001 /* FrameTicker.swift in Sources */,
+				B0000021000000000000001 /* FrameProcessor.swift in Sources */,
+				B0000022000000000000001 /* CameraFeed.swift in Sources */,
+				B0000023000000000000001 /* AppModel+Effects.swift in Sources */,
+				B0000024000000000000001 /* Theme.swift in Sources */,
+				B0000025000000000000001 /* DesignComponents.swift in Sources */,
+				B0000026000000000000001 /* AppSection.swift in Sources */,
+				B0000027000000000000001 /* WindowState.swift in Sources */,
+				B0000028000000000000001 /* MainWindowController.swift in Sources */,
+				B0000029000000000000001 /* MainMenu.swift in Sources */,
+				B000002A000000000000001 /* StatusMenuBuilder.swift in Sources */,
+				B000002B000000000000001 /* MainWindowView.swift in Sources */,
+				B000002C000000000000001 /* SidebarView.swift in Sources */,
+				B000002D000000000000001 /* PreviewPanel.swift in Sources */,
+				B000002E000000000000001 /* CamerasPane.swift in Sources */,
+				B000002F000000000000001 /* AutoSwitchPane.swift in Sources */,
+				B0000030000000000000001 /* ShortcutsPane.swift in Sources */,
+				B0000031000000000000001 /* ExtensionStatusPane.swift in Sources */,
+				B0000032000000000000001 /* PreferencesPane.swift in Sources */,
+				B0000037000000000000001 /* EffectsPane.swift in Sources */,
+				B0000038000000000000001 /* OverlayPane.swift in Sources */,
+				B0000039000000000000001 /* BeRightBackEditor.swift in Sources */,
+				B0000033000000000000001 /* KeyCombo.swift in Sources */,
+				B0000034000000000000001 /* ShortcutBindings.swift in Sources */,
+				B0000035000000000000001 /* KeyComboFormatter.swift in Sources */,
+				B0000036000000000000001 /* ShortcutRecorder.swift in Sources */,
+				B000003A000000000000001 /* AppModel+Shortcuts.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -300,7 +464,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 2S4A4V6TJD;
@@ -314,7 +478,7 @@
 					"$(inherited)",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.8;
+				MARKETING_VERSION = 2.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
@@ -330,7 +494,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 2S4A4V6TJD;
@@ -339,7 +503,7 @@
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_NO_COMMON_BLOCKS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 1.8;
+				MARKETING_VERSION = 2.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;

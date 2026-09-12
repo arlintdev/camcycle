@@ -1,0 +1,292 @@
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import CoreMedia
+import CoreVideo
+import Foundation
+import os
+import os.log
+
+private let log = Logger(subsystem: CamCycleConstants.appBundleIdentifier, category: "processor")
+private let signposter = OSSignposter(subsystem: CamCycleConstants.appBundleIdentifier, category: "processor")
+
+/// The newest frame from the overlay camera, stamped with the host time it
+/// arrived so a camera that has gone quiet is noticed.
+struct OverlayFrame {
+    let buffer: CVPixelBuffer
+    let hostTime: CMTime
+}
+
+/// A person mask from Vision, with the one before it for temporal smoothing.
+struct MaskSample {
+    let current: CVPixelBuffer
+    let previous: CVPixelBuffer?
+    let capturedAt: CMTime
+    let size: CGSize
+}
+
+/// Everything one render reads, gathered before it starts so the frame is a
+/// pure function of its inputs.
+struct FrameInput {
+    let source: CVPixelBuffer
+    let overlay: OverlayFrame?
+    let mask: MaskSample?
+    let now: CMTime
+}
+
+/// The effects chain: camera frame in, 1280×720 420v frame out.
+///
+/// Confined to the processing queue and therefore free of locks. One
+/// `CIContext`, filters reused across frames, artwork rasterised only when its
+/// settings change and pooled output buffers, so the per-frame heap traffic is
+/// the `CIImage` graph and nothing else. Every stage is skipped outright when
+/// its settings are identity, which makes the default chain the same single
+/// scale-and-render that 1.8 shipped.
+final class FrameProcessor {
+
+    /// The virtual camera's one format, as a CoreImage rect.
+    static let output = CGRect(
+        x: 0, y: 0, width: CGFloat(CamCycleConstants.frameWidth), height: CGFloat(CamCycleConstants.frameHeight))
+
+    /// A mask older than this is a person who has moved; better an unblurred
+    /// frame than a blur that cuts through them.
+    private static let maskStaleness: TimeInterval = 2
+    /// An overlay frame older than this means the camera stopped delivering;
+    /// the inset disappears rather than freezing.
+    private static let overlayStaleness: TimeInterval = 1
+
+    /// The RGB space frames are matched into before CoreImage applies the
+    /// YCbCr matrix. BT.709 rather than sRGB: the two share primaries but not
+    /// transfer curves, and the buffer is tagged 709, so this is the one space
+    /// that makes the tag true.
+    private static let outputColorSpace = CGColorSpace(name: CGColorSpace.itur_709)
+
+    private let ciContext = CIContext(options: [.cacheIntermediates: false, .name: "CamCycle.pipeline"])
+    private let pool: PixelBufferPool?
+    private let black = CIImage(color: CIColor.black)
+
+    private let colorControls = CIFilter.colorControls()
+    private let temperatureAndTint = CIFilter.temperatureAndTint()
+    private let sharpen = CIFilter.sharpenLuminance()
+    private let backgroundBlur = CIFilter.gaussianBlur()
+    private let maskFeather = CIFilter.gaussianBlur()
+    private let maskMix = CIFilter.mix()
+    private let blurBlend = CIFilter.blendWithMask()
+    private let insetBlend = CIFilter.blendWithMask()
+
+    /// Framing for the overlay camera inside its inset; its own rotation,
+    /// mirror and zoom apply there just as the main preset applies to the frame.
+    var overlayCameraPreset = CameraPreset()
+
+    /// The user's away image, decoded once by the model. Changing it discards
+    /// the cached card.
+    var beRightBackImage: CGImage? {
+        didSet { if beRightBackImage !== oldValue { cardCache = nil } }
+    }
+
+    private var nameTagCache: (tag: NameTag, rendered: (image: CIImage, size: CGSize)?)?
+    private var insetCache: (key: InsetKey, mask: CIImage?, border: CIImage?)?
+    private var cardCache: (card: BeRightBackCard, buffer: CVPixelBuffer)?
+
+    private struct InsetKey: Equatable {
+        let rect: CGRect
+        let cornerRadius: CGFloat
+        let border: OverlayBorder
+    }
+
+    init() {
+        pool = PixelBufferPool(
+            attributes: CamCycleConstants.pixelBufferPoolAttributes, minimumCount: 4, allocationThreshold: 8)
+        if pool == nil {
+            log.error("could not create the output pixel buffer pool; no frames will be rendered")
+        }
+    }
+
+    // MARK: Live frames
+
+    /// Renders one frame. Nil means no output buffer was free — the extension
+    /// has stopped draining — and the frame is dropped.
+    func render(_ input: FrameInput, settings: EffectSettings) -> CVPixelBuffer? {
+        guard let destination = pool?.makeBuffer() else { return nil }
+        // Tagged before rendering rather than after, so nothing that looks at
+        // the buffer ever sees it untagged. CoreImage encodes BT.709 video
+        // range into a 720p 420v destination — measured: white Y=235, black
+        // Y=16, red Y=63 — which is exactly what the tag says.
+        CamCycleConstants.attachColorMetadata(to: destination)
+
+        let source = CIImage(cvPixelBuffer: input.source)
+        let (framedSource, framing) = framed(source, preset: settings.camera, into: Self.output)
+        var image = framedSource
+
+        if !settings.color.isIdentity {
+            image = adjusted(image, settings.color)
+        }
+        if settings.blur.enabled, let mask = input.mask,
+            (input.now - mask.capturedAt).seconds <= Self.maskStaleness
+        {
+            image = blurredBackground(
+                of: image, mask: mask, sourceExtent: source.extent, framing: framing,
+                strength: settings.blur.strength)
+        }
+        if settings.overlay.enabled, let overlay = input.overlay,
+            (input.now - overlay.hostTime).seconds < Self.overlayStaleness
+        {
+            image = composited(overlay: overlay, layout: settings.overlay, over: image)
+        }
+        if settings.nameTag.enabled, let tag = nameTag(settings.nameTag) {
+            let origin = FrameGeometry.tagOrigin(position: settings.nameTag.position, tagSize: tag.size, output: Self.output)
+            image = tag.image
+                .transformed(by: CGAffineTransform(translationX: origin.x, y: origin.y))
+                .composited(over: image)
+        }
+
+        let interval = signposter.beginInterval("render")
+        ciContext.render(image, to: destination, bounds: Self.output, colorSpace: Self.outputColorSpace)
+        signposter.endInterval("render", interval)
+        return destination
+    }
+
+    // MARK: Be Right Back
+
+    /// The away card as a 420v frame, rendered once per change and re-sent
+    /// every tick. A fresh buffer each time rather than a rewrite: the previous
+    /// card may still be queued at the extension.
+    func beRightBackFrame(_ card: BeRightBackCard) -> CVPixelBuffer? {
+        if let cardCache, cardCache.card == card { return cardCache.buffer }
+        let image = card.mode == .image ? beRightBackImage : nil
+        guard let artwork = CardRenderer.beRightBackCard(card, image: image, size: Self.output.size) else {
+            log.error("could not draw the Be Right Back card")
+            return nil
+        }
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault, Int(CamCycleConstants.frameWidth), Int(CamCycleConstants.frameHeight),
+            CamCycleConstants.pixelFormat, CamCycleConstants.pixelBufferPoolAttributes as CFDictionary, &buffer)
+        guard status == kCVReturnSuccess, let buffer else {
+            log.error("could not allocate the Be Right Back buffer: \(status)")
+            return nil
+        }
+        CamCycleConstants.attachColorMetadata(to: buffer)
+        ciContext.render(CIImage(cgImage: artwork), to: buffer, bounds: Self.output, colorSpace: Self.outputColorSpace)
+        cardCache = (card, buffer)
+        return buffer
+    }
+
+    // MARK: Stages
+
+    /// The source placed into `output` under `preset`, over black only when
+    /// the framed image does not cover the output, with the transform used so
+    /// a mask can be placed identically.
+    private func framed(
+        _ source: CIImage, preset: CameraPreset, into output: CGRect
+    ) -> (image: CIImage, transform: CGAffineTransform) {
+        let transform = FrameGeometry.framing(sourceExtent: source.extent, preset: preset, output: output)
+        let image = source.transformed(by: transform).cropped(to: output)
+        guard FrameGeometry.coversOutput(sourceExtent: source.extent, preset: preset, output: output) else {
+            return (image.composited(over: black.cropped(to: output)), transform)
+        }
+        return (image, transform)
+    }
+
+    private func adjusted(_ image: CIImage, _ color: ColorAdjustments) -> CIImage {
+        var result = image
+        if color.brightness != 0 || color.contrast != 0 || color.saturation != 0 {
+            colorControls.inputImage = result
+            colorControls.brightness = Float(color.brightness * 0.3)
+            colorControls.contrast = Float(1 + color.contrast * 0.5)
+            colorControls.saturation = Float(1 + color.saturation)
+            result = colorControls.outputImage ?? result
+        }
+        if color.warmth != 0 {
+            // Measured, not assumed: with `neutral` at 6500 K, a *lower*
+            // target temperature renders mid-grey with R > B — warmer.
+            temperatureAndTint.inputImage = result
+            temperatureAndTint.neutral = CIVector(x: 6500, y: 0)
+            temperatureAndTint.targetNeutral = CIVector(x: 6500 - CGFloat(color.warmth) * 2000, y: 0)
+            result = temperatureAndTint.outputImage ?? result
+        }
+        if color.sharpness != 0 {
+            sharpen.inputImage = result
+            sharpen.sharpness = Float(color.sharpness * 1.5)
+            result = sharpen.outputImage ?? result
+        }
+        return result
+    }
+
+    /// Blurs everything the mask does not cover. The mask takes the same
+    /// framing transform as the video, so the two cannot drift apart; the blur
+    /// runs at half resolution because a gaussian's cost grows with radius and
+    /// a blurred background hides the difference.
+    private func blurredBackground(
+        of image: CIImage, mask: MaskSample, sourceExtent: CGRect, framing: CGAffineTransform, strength: Double
+    ) -> CIImage {
+        // No colour management on the mask: matching would lift its floor
+        // above zero and let a sliver of sharp background through everywhere.
+        let maskOptions: [CIImageOption: Any] = [.colorSpace: NSNull()]
+        var maskImage = CIImage(cvPixelBuffer: mask.current, options: maskOptions)
+        if let previous = mask.previous,
+            CVPixelBufferGetWidth(previous) == Int(mask.size.width),
+            CVPixelBufferGetHeight(previous) == Int(mask.size.height)
+        {
+            maskMix.inputImage = CIImage(cvPixelBuffer: previous, options: maskOptions)
+            maskMix.backgroundImage = maskImage
+            maskMix.amount = 0.5
+            maskImage = maskMix.outputImage ?? maskImage
+        }
+        let toSource = CGAffineTransform(
+            scaleX: sourceExtent.width / mask.size.width, y: sourceExtent.height / mask.size.height)
+        maskFeather.inputImage = maskImage.transformed(by: toSource.concatenating(framing)).clampedToExtent()
+        maskFeather.radius = 2
+        let feathered = (maskFeather.outputImage ?? maskImage).cropped(to: Self.output)
+
+        let radius = Float(4 + strength * 20)
+        backgroundBlur.inputImage = image.clampedToExtent().transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+        backgroundBlur.radius = radius / 2
+        let blurred = (backgroundBlur.outputImage ?? image)
+            .transformed(by: CGAffineTransform(scaleX: 2, y: 2))
+            .cropped(to: Self.output)
+
+        blurBlend.inputImage = image
+        blurBlend.backgroundImage = blurred
+        blurBlend.maskImage = feathered
+        return blurBlend.outputImage ?? image
+    }
+
+    private func composited(overlay: OverlayFrame, layout: OverlayLayout, over base: CIImage) -> CIImage {
+        let inset = FrameGeometry.insetRect(layout: layout, output: Self.output)
+        let artwork = insetArtwork(for: inset, layout: layout)
+        let source = CIImage(cvPixelBuffer: overlay.buffer)
+        let framedInset = framed(source, preset: overlayCameraPreset, into: inset).image
+
+        var result = base
+        if let mask = artwork.mask {
+            insetBlend.inputImage = framedInset
+            insetBlend.backgroundImage = base
+            insetBlend.maskImage = mask
+            result = insetBlend.outputImage ?? base
+        }
+        if layout.border.enabled, let border = artwork.border {
+            result = border.composited(over: result)
+        }
+        return result
+    }
+
+    // MARK: Cached artwork
+
+    private func nameTag(_ tag: NameTag) -> (image: CIImage, size: CGSize)? {
+        if let nameTagCache, nameTagCache.tag == tag { return nameTagCache.rendered }
+        let rendered = CardRenderer.nameTag(tag)
+        nameTagCache = (tag, rendered)
+        return rendered
+    }
+
+    private func insetArtwork(for rect: CGRect, layout: OverlayLayout) -> (mask: CIImage?, border: CIImage?) {
+        let key = InsetKey(rect: rect, cornerRadius: CGFloat(layout.cornerRadius), border: layout.border)
+        if let insetCache, insetCache.key == key { return (insetCache.mask, insetCache.border) }
+        let mask = CardRenderer.insetMask(rect: rect, cornerRadius: key.cornerRadius)
+        let border = layout.border.enabled
+            ? CardRenderer.insetBorder(rect: rect, cornerRadius: key.cornerRadius, border: layout.border)
+            : nil
+        insetCache = (key, mask, border)
+        return (mask, border)
+    }
+}

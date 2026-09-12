@@ -14,14 +14,19 @@ private let log = Logger(subsystem: CamCycleConstants.appBundleIdentifier, categ
 /// which is why this is opt-in and off by default.
 ///
 /// The tap consumes the combinations it handles, so they never reach the game
-/// and never double-fire alongside the Carbon hot keys.
+/// and never double-fire alongside the Carbon hot keys. Everything else passes
+/// through untouched.
 final class GameModeHotKeys {
 
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private let perform: (HotKeyManager.Action) -> Void
+    private let perform: (ShortcutAction) -> Void
 
-    init(perform: @escaping (HotKeyManager.Action) -> Void) {
+    /// While a shortcut is being recorded every keystroke passes through, so
+    /// the recorder sees the combination instead of the tap acting on it.
+    var isSuspended = false
+
+    init(perform: @escaping (ShortcutAction) -> Void) {
         self.perform = perform
     }
 
@@ -89,6 +94,8 @@ final class GameModeHotKeys {
         log.info("event tap stopped")
     }
 
+    /// Runs on the main run loop, where the tap's source lives, so reading the
+    /// main-thread binding store here is in order.
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         // The system disables a tap that takes too long or is interrupted;
         // re-arming it is the documented recovery.
@@ -97,21 +104,21 @@ final class GameModeHotKeys {
             return Unmanaged.passUnretained(event)
         }
 
-        guard type == .keyDown else { return Unmanaged.passUnretained(event) }
+        guard type == .keyDown, !isSuspended else { return Unmanaged.passUnretained(event) }
 
-        let flags = event.flags
-        guard flags.contains(.maskCommand), flags.contains(.maskControl),
-            !flags.contains(.maskAlternate), !flags.contains(.maskShift)
-        else { return Unmanaged.passUnretained(event) }
-
-        let keyCode = UInt32(event.getIntegerValueField(.keyboardEventKeycode))
-        guard let binding = HotKeyManager.bindings.first(where: { $0.keyCode == keyCode }) else {
+        // Exact match on the four modifiers: `⌃⌘1` must not fire on `⌃⌥⌘1`.
+        let combo = KeyCombo(
+            keyCode: UInt32(event.getIntegerValueField(.keyboardEventKeycode)),
+            modifiers: Modifiers(cgFlags: event.flags))
+        guard let action = HotKeyManager.bindings.current.action(for: combo) else {
             return Unmanaged.passUnretained(event)
         }
 
-        DispatchQueue.main.async { self.perform(binding.action) }
-
-        // Swallow it: the game should not also receive the keystroke.
+        // A held key repeats; a toggle must not flip back and forth with it.
+        // The repeats are still swallowed so the game never sees them.
+        if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            DispatchQueue.main.async { self.perform(action) }
+        }
         return nil
     }
 }

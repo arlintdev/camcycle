@@ -1,0 +1,299 @@
+import AVFoundation
+import SwiftUI
+
+/// The outgoing frame, exactly as other apps receive it, with its state
+/// around it.
+///
+/// Pinned under the header on every pane: editing an effect without seeing
+/// the output is the failure mode of every camera tool. The layer view stays
+/// mounted while collapsed — only its height and opacity change — so the
+/// display layer is never handed from one `NSView` to another.
+///
+/// When the picture is zoomed in, dragging it pans: the drag is converted
+/// from preview points to output pixels and then to the normalised pan the
+/// preset stores, so the picture follows the pointer one-to-one.
+struct PreviewPanel: View {
+
+    @ObservedObject var model: AppModel
+    @ObservedObject var windowState: WindowState
+    let availableSize: CGSize
+
+    @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The pan when a drag began; the drag's total translation is applied to
+    /// it, so a drag never accumulates rounding.
+    @State private var panAtDragStart: (x: Double, y: Double)?
+
+    var body: some View {
+        let collapsed = windowState.previewCollapsed
+        let travel = model.panTravel
+        let canPan = !collapsed && !model.isPaused && !model.isBeRightBack
+            && (travel.width > 0.5 || travel.height > 0.5)
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: Theme.Radius.preview, style: .continuous)
+                .fill(collapsed ? palette.card : palette.previewBackground)
+
+            PreviewLayerView(layer: model.previewLayer)
+                .opacity(collapsed ? 0 : 1)
+                .allowsHitTesting(false)
+                .accessibilityLabel("Live preview of the outgoing video")
+                .accessibilityValue(accessibilityValue)
+                .accessibilityHint(canPan ? "Drag to pan the zoomed picture" : "")
+
+            if canPan {
+                panSurface(travel: travel)
+            }
+
+            if collapsed {
+                collapsedStrip
+            } else {
+                expandedChrome
+            }
+        }
+        .frame(height: collapsed ? Theme.Layout.collapsedPreviewHeight : expandedHeight)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.preview, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.preview, style: .continuous)
+                .strokeBorder(palette.cardBorder, lineWidth: 1))
+        .animation(Theme.motion(reduce: reduceMotion), value: collapsed)
+    }
+
+    /// 16:9 for the width on offer, but never more than 40 % of the window and
+    /// never so small that the picture stops being useful.
+    private var expandedHeight: CGFloat {
+        max(Theme.Layout.minimumPreviewHeight, min(panelWidth * 9 / 16, availableSize.height * 0.4))
+    }
+
+    private var panelWidth: CGFloat {
+        availableSize.width - Theme.Spacing.xl * 2
+    }
+
+    /// Where the video actually sits inside the panel: aspect-fit 16:9, as the
+    /// layer's `resizeAspect` gravity draws it.
+    private var videoSize: CGSize {
+        let width = min(panelWidth, expandedHeight * 16 / 9)
+        return CGSize(width: width, height: width * 9 / 16)
+    }
+
+    // MARK: Drag to pan
+
+    /// A transparent surface over the video that turns drags into pan. Sits
+    /// under the chrome, so the badges and the bottom bar still take clicks.
+    private func panSurface(travel: CGSize) -> some View {
+        let size = videoSize
+        // Output pixels per preview point.
+        let scale = FrameProcessor.output.width / size.width
+        // Hover and drag are attached to the video-sized surface itself, then
+        // that surface is centred in the panel, so the letterbox bars (when
+        // the height is clamped) neither pan nor change the cursor.
+        return Color.clear
+            .contentShape(Rectangle())
+            .onHover { inside in
+                guard panAtDragStart == nil else { return }
+                (inside ? NSCursor.openHand : NSCursor.arrow).set()
+            }
+            .gesture(
+                DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        let start = panAtDragStart ?? (model.effects.camera.panX, model.effects.camera.panY)
+                        if panAtDragStart == nil {
+                            panAtDragStart = start
+                            NSCursor.closedHand.set()
+                        }
+                        // Dragging the picture right reveals more of the left,
+                        // which is a lower `panX`; dragging it down reveals more
+                        // of the top, which is a higher `panY`.
+                        let deltaX = travel.width > 0.5 ? Double(value.translation.width * scale / travel.width) : 0
+                        let deltaY = travel.height > 0.5 ? Double(value.translation.height * scale / travel.height) : 0
+                        model.updateEffects { settings in
+                            settings.camera.panX = start.x - deltaX
+                            settings.camera.panY = start.y + deltaY
+                        }
+                    }
+                    .onEnded { _ in
+                        panAtDragStart = nil
+                        NSCursor.openHand.set()
+                    }
+            )
+            .frame(width: size.width, height: size.height)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityHidden(true)
+    }
+
+    // MARK: State
+
+    private enum Presentation {
+        case noCamera, paused, beRightBack, noFrames, live(Int)
+    }
+
+    private var state: Presentation {
+        if model.isBeRightBack { return .beRightBack }
+        if model.isPaused { return .paused }
+        guard model.selectedCamera != nil else { return .noCamera }
+        let stats = model.pipelineStats
+        if model.isPreviewActive, stats.lastFrameAge.isFinite, stats.lastFrameAge > 2 {
+            return .noFrames
+        }
+        return .live(stats.framesPerSecond)
+    }
+
+    private var badge: some View {
+        Group {
+            switch state {
+            case .noCamera:
+                PillBadge(text: "No camera", tone: .neutral, dot: true)
+            case .paused:
+                PillBadge(text: "PAUSED", tone: .neutral, dot: true)
+            case .beRightBack:
+                PillBadge(text: model.isPaused ? "BRB · PAUSED" : "BRB", tone: .accent, dot: true)
+            case .noFrames:
+                PillBadge(text: "No frames", tone: .warning, dot: true)
+                    .help("Nothing has arrived from the camera for a few seconds.")
+            case .live(let fps):
+                PillBadge(
+                    text: model.isPreviewActive ? "LIVE · \(fps) fps" : "LIVE", tone: .success, dot: true)
+            }
+        }
+    }
+
+    private var accessibilityValue: String {
+        switch state {
+        case .noCamera: return "no camera connected"
+        case .paused: return "paused, cameras released"
+        case .beRightBack: return "showing the Be Right Back card"
+        case .noFrames: return "no frames arriving from the camera"
+        case .live(let fps): return "\(fps) frames per second, live"
+        }
+    }
+
+    // MARK: Chrome
+
+    private var expandedChrome: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .top) {
+                badge
+                Spacer()
+                if model.sinkState != .connected {
+                    Button {
+                        windowState.section = .extensionStatus
+                    } label: {
+                        PillBadge(text: "Not reaching other apps", tone: .warning, dot: true)
+                    }
+                    .buttonStyle(.plain)
+                    .help("The camera extension is not receiving video. Click for details.")
+                }
+            }
+            .padding(Theme.Spacing.m)
+
+            Spacer()
+
+            if model.isPaused, !model.isBeRightBack {
+                pausedCard
+                Spacer()
+            }
+
+            bottomBar
+        }
+    }
+
+    private var pausedCard: some View {
+        VStack(spacing: Theme.Spacing.m) {
+            Text("Paused — cameras released")
+                .font(Theme.Typography.cardTitle)
+                .foregroundStyle(palette.textPrimary)
+            Text("Other apps see the CamCycle placeholder card until you resume.")
+                .font(Theme.Typography.secondary)
+                .foregroundStyle(palette.textSecondary)
+            Button("Resume") { model.setPaused(false) }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+        }
+        .padding(Theme.Spacing.xl)
+        .background(palette.card.opacity(0.94), in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
+        .frame(maxWidth: .infinity)
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: Theme.Spacing.s) {
+            Text(model.selectedCamera?.displayName ?? "No camera")
+                .font(Theme.Typography.secondary.weight(.semibold))
+                .foregroundStyle(Color.white.opacity(0.9))
+                .lineLimit(1)
+            Spacer()
+            quickAction(
+                symbol: model.isPaused ? "play.fill" : "pause.fill",
+                label: model.isPaused ? "Resume sharing" : "Pause sharing",
+                shortcut: .togglePause, isOn: model.isPaused
+            ) { model.togglePause() }
+            quickAction(
+                symbol: "hand.raised.fill", label: "Be Right Back",
+                shortcut: .toggleBeRightBack, isOn: model.isBeRightBack
+            ) { model.toggleBeRightBack() }
+            quickAction(
+                symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right.fill", label: "Mirror image",
+                shortcut: nil, isOn: model.isMirrored
+            ) { model.toggleMirror() }
+            quickAction(
+                symbol: "person.and.background.dotted", label: "Background blur",
+                shortcut: nil, isOn: model.effects.blur.enabled
+            ) { model.updateEffects { $0.blur.enabled.toggle() } }
+            IconButton(
+                symbol: "chevron.up", label: "Collapse preview", help: "Collapse the preview (⌥⌘P)"
+            ) { windowState.previewCollapsed = true }
+        }
+        .padding(Theme.Spacing.m)
+        .background(
+            LinearGradient(
+                colors: [Color.black.opacity(0), Color.black.opacity(0.65)], startPoint: .top, endPoint: .bottom))
+    }
+
+    private func quickAction(
+        symbol: String, label: String, shortcut: ShortcutAction?, isOn: Bool, action: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 4) {
+            IconButton(
+                symbol: symbol,
+                label: shortcut.map { "\(label), shortcut \(model.shortcutSpokenLabel(for: $0))" } ?? label,
+                help: shortcut.map { "\(label) (\(model.shortcutLabel(for: $0)))" } ?? label,
+                isOn: isOn, action: action)
+            if let shortcut {
+                KbdChip(model.shortcutLabel(for: shortcut))
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var collapsedStrip: some View {
+        HStack(spacing: Theme.Spacing.m) {
+            badge
+            Text(model.selectedCamera?.displayName ?? "No camera")
+                .font(Theme.Typography.secondary)
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
+            Spacer()
+            IconButton(
+                symbol: "chevron.down", label: "Expand preview", help: "Show the preview (⌥⌘P)", size: 24
+            ) { windowState.previewCollapsed = false }
+        }
+        .padding(.horizontal, Theme.Spacing.m)
+        .frame(height: Theme.Layout.collapsedPreviewHeight)
+    }
+}
+
+/// Hosts the relay's display layer. Layer-hosting, so AppKit keeps the
+/// layer's frame equal to the view's bounds; the renderer does the rest.
+struct PreviewLayerView: NSViewRepresentable {
+    let layer: AVSampleBufferDisplayLayer
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        layer.cornerRadius = Theme.Radius.preview
+        layer.masksToBounds = true
+        view.layer = layer
+        view.wantsLayer = true
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}

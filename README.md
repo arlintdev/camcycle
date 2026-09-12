@@ -1,7 +1,9 @@
 # CamCycle
 
-A macOS menu bar app that gives you a global keyboard shortcut to switch which
-camera your video apps are using.
+A macOS app that gives you a global keyboard shortcut to switch which camera
+your video apps are using — with a live preview of what they receive, effects
+applied before the frame leaves your Mac, a second camera as a
+picture-in-picture inset, and a menu bar item for when the window is closed.
 
 macOS has no system-wide "current camera" setting — Zoom, Meet, FaceTime and the
 rest each pick a device themselves, and changing it means digging through that
@@ -18,10 +20,27 @@ reconfiguration.
 | `⌃⌘0` | Cycle to the next camera |
 | `⌃⌘A` | Start or stop auto-switching |
 | `⌃⌘P` | Pause sharing — release every camera |
-| `⌘,` | Open the CamCycle settings window |
+| `⌃⌘B` | Be Right Back — send your card instead of video |
+| `⌘,` | Open Preferences in the CamCycle window |
+| `⌘1` … `⌘7` | Jump to a section of the window, in sidebar order |
+| `⌥⌘P` | Collapse or expand the preview |
 
-The `⌃⌘` shortcuts are global. `⌘,` is the settings item's shortcut in the
-menu, and works from the keyboard whenever a CamCycle window is in front.
+The `⌃⌘` shortcuts are global and those are only the defaults. In the
+**Shortcuts** section, click any shortcut to record a new one: hold the
+modifiers, press the key, and it takes effect everywhere at once — the menu
+bar, the Dock menu, the window and the game-mode event tap all read the same
+table. Escape cancels a recording and Delete restores that shortcut's default;
+**Restore defaults** in the section header puts the whole table back.
+
+A shortcut has to include Control, Option or Command — Shift alone is a typed
+character — and no two actions can share one; the recorder says which action
+already has it. `⌘Q`, `⌘W`, `⌘H`, `⌘Tab` and `⌘Space` are refused because macOS
+or the app menu needs them. If another app registered a combination before
+CamCycle, the row says *In use by another app* and the Shortcuts section gets
+an amber dot; the menu item still works while CamCycle is in front, and
+recording a different combination fixes it.
+
+The `⌘` shortcuts work whenever the CamCycle window is in front.
 
 ## Install
 
@@ -30,38 +49,130 @@ Requires macOS 14 or later, Apple silicon or Intel.
 1. Download the `.dmg` from [Releases](https://github.com/arlintdev/camcycle/releases).
 2. Drag **CamCycle** into `/Applications`. This is not optional — macOS refuses
    to activate a camera extension that lives anywhere else.
-3. Launch it, allow camera access, then open the menu bar item and choose
-   **Install Camera Extension…**.
+3. Launch it, allow camera access, then press **Install…** on the banner in the
+   window (or choose **Install Camera Extension…** from the menu bar item).
 4. Approve it in System Settings ▸ General ▸ Login Items & Extensions ▸ Camera
-   Extensions. The toggle can look like it did nothing; reopen the CamCycle menu
-   to see the real state.
+   Extensions. The toggle can look like it did nothing; the window's
+   **Extension & Status** section shows the real state.
 5. Pick **CamCycle** as the camera in whatever app you use.
 
-The menu's top line tells you where things stand, and it asks `sysextd` rather
-than guessing from whether the virtual camera is visible — so it is right during
-a reinstall and while approval is pending too: *not installed*, *approve
-CamCycle in System Settings*, *installed but not receiving video*, *feeding
-"CamCycle" from …*, *paused*, *turned off in System Settings*, or *removed when
-you restart the Mac*. When the copy macOS is running is older than the one
-inside the app — after updating the app, say — the install item becomes
-**Update Camera Extension to 1.5…** and the settings window names both versions.
+The status line — top of the menu bar menu, and the first card of *Extension &
+Status* — asks `sysextd` rather than guessing from whether the virtual camera
+is visible, so it is right during a reinstall and while approval is pending
+too: *not installed*, *approve CamCycle in System Settings*, *installed but not
+receiving video*, *feeding "CamCycle" from …*, *paused*, *Be Right Back*,
+*turned off in System Settings*, or *removed when you restart the Mac*. When
+the copy macOS is running is older than the one inside the app — after
+updating the app, say — the install button becomes **Update Camera Extension
+to …** and the card names both versions.
 
-## Settings window
+## The window
 
-**CamCycle Settings…** (`⌘,`) in the menu opens a settings window with the same
-controls as the menu, plus the detail the menu has no room for: the installed
-and bundled extension versions with Install / Update / Reinstall / Remove
-buttons and a shortcut to the Camera Extensions pane of System Settings, the
-camera-permission state, the camera list with each one's shortcut and rotation
-membership, the auto-switch interval, pause and mirror, the full shortcut
-table, the *Shortcuts Work in Games* switch with a link to Accessibility
-settings, and *Open at Login*. The menu and the window read the same model, so
-they always agree; there is only ever one window, and reopening it brings the
-existing one forward.
+CamCycle lives in the Dock and in the menu bar. The window opens at launch
+(unless *Start hidden* is on in Preferences), closing it leaves CamCycle
+running, clicking the Dock icon or **Open CamCycle** in the menu bar brings it
+back, and **Quit** (`⌘Q`) releases the cameras and exits.
+
+The sidebar has seven sections; every one keeps the **live preview** pinned at
+the top.
+
+- **Preview & Cameras** — the camera list with each one's shortcut and rotation
+  membership, and the **Be Right Back** card editor.
+- **Effects** — per-camera zoom, pan, rotation and mirror; brightness,
+  contrast, saturation, warmth and sharpness; background blur; a name tag.
+- **Overlay** — a second camera as a picture-in-picture inset.
+- **Auto-Switch** — the rotation timer and its members.
+- **Shortcuts** — the global table with a recorder per shortcut, and
+  *Shortcuts work in games*.
+- **Extension & Status** — install / update / remove the camera extension, an
+  install checklist, the virtual camera's state, camera access and diagnostics
+  with a one-click summary for bug reports.
+- **Preferences** — *Follow system appearance* (the dark look is the default),
+  *Open at Login*, *Start hidden*, *Reset effects*.
+
+The menu bar item, the Dock menu and the window read the same model, so they
+always agree. The sidebar footer shows what is going out right now with
+**Pause** and **Be Right Back** one click away.
+
+## Live preview
+
+The preview shows the frame that is actually going out — the same 1280×720
+buffer the virtual camera receives, not a second capture and not a second
+render — so what you see is what Zoom sees, effects and all. It carries a
+`LIVE · 30 fps` badge (amber *No frames* if the camera goes quiet), *PAUSED*
+and *BRB* states, a chip that says *Not reaching other apps* until the
+extension is fed, and quick buttons for Pause, Be Right Back, Mirror and Blur.
+`⌥⌘P` collapses it to a one-line strip.
+
+It costs nothing while the window is hidden, minimised, covered or collapsed:
+the pipeline stops handing frames to it altogether.
+
+## Effects
+
+Everything here is applied inside CamCycle, before the frame reaches the
+virtual camera, so it works in every app without that app knowing.
+
+**Framing — saved per camera.** Zoom 1×–4×, pan, rotation in 90° steps for a
+camera mounted sideways or upside down (with *Fit* or *Fill* for the portrait
+result), and mirror. These are remembered for each physical camera and come
+back when you select it again: the sideways-mounted camera wants its rotation
+every time, the camera next to it does not. When zoomed in you can drag the
+preview to pan. *Reset this camera* forgets one camera's framing; other
+cameras keep theirs.
+
+**Colour.** Brightness, contrast, saturation, warmth and sharpness, global.
+At their defaults the colour stage is skipped entirely, so an untouched
+CamCycle sends the camera's picture unchanged.
+
+**Background blur.** Person segmentation from Apple's Vision framework, on
+device, with a strength slider and three quality levels — *Fast*, *Balanced*
+(the default) and *Accurate*. Segmentation runs on its own queue with at most
+one request in flight; a frame that arrives while the previous mask is still
+being computed is drawn with that previous mask rather than waiting, which is
+what keeps the frame rate up. If rendering cannot hold 30 fps at the chosen
+quality for three seconds running, CamCycle steps the quality down one level
+and says so in the Effects section; it never switches blur off on its own.
+Blur is opt-in per session — it starts off at every launch — while its
+strength and quality are remembered.
+
+**Name tag.** A lower-third with a title and optional subtitle, as a pill or a
+bar with an accent stripe, in any corner or bottom-centre, drawn into the
+outgoing video.
+
+**Reset effects** (Effects header, Preferences, or the Camera menu) puts
+colour, blur, the name tag and the current camera's framing back to their
+defaults.
+
+## Overlay camera
+
+The **Overlay** section composites a second physical camera as an inset over
+the main one — an iPhone's Desk View in the corner of your face camera, say.
+Pick the corner, the size (15–40 % of the width), the corner radius, and an
+optional border with its width and colour. The inset keeps its own camera's
+zoom, rotation and mirror.
+
+macOS has no multi-camera session, so the overlay camera gets a capture
+session of its own; the two feeds meet on the way out, with the newest overlay
+frame drawn over each main frame. The overlay camera cannot be the main
+camera: selecting the overlay camera as the main one swaps the two, and
+Auto-Switch and `⌃⌘0` skip it. Turning the overlay off, pausing, or unplugging
+the camera releases it, so its indicator light goes out.
+
+## Be Right Back
+
+**Be Right Back** (`⌃⌘B`) replaces the outgoing video with a card — a solid
+colour with your title and subtitle, or a picture you choose, scaled to fit —
+while the camera keeps running, so coming back is instant. The picture is
+remembered across launches; if the file has moved or gone, the card falls back
+to the solid colour and the editor asks you to choose again.
+
+It is different from **Pause**, which releases the cameras and turns the
+indicator light off. The two combine: paused *and* Be Right Back sends the card
+with no camera in use.
 
 ## Pausing
 
-**Pause Sharing** (`⌃⌘P`) stops the capture session outright. Every physical
+**Pause Sharing** (`⌃⌘P`) stops both capture sessions outright. Every physical
 camera is released, so the indicator light goes out and other apps can claim
 the camera exclusively. The virtual camera stays published — apps that have
 selected it keep working — and shows a placeholder card instead of video.
@@ -78,9 +189,10 @@ screen, which looks live and is worse than an obvious placeholder.
 ## Auto-switch
 
 **Auto-Switch** rotates through your cameras on a timer — 5, 10, 15 or 30
-seconds, or 1, 2 or 5 minutes. Its submenu lists every camera with a checkmark,
-so you can keep the rotation to the ones you actually use and leave out, say,
-the Desk View cameras.
+seconds, or 1, 2 or 5 minutes — with a countdown to the next switch in the
+window and the sidebar footer. Its section and its submenu list every camera
+with a checkmark, so you can keep the rotation to the ones you actually use
+and leave out, say, the Desk View cameras.
 
 Membership is stored as exclusions, so a camera you plug in later joins the
 rotation on its own. Excluding every camera falls back to rotating through all
@@ -96,39 +208,90 @@ shortcut to CamCycle. Two ways around it:
 
 - **Set the game to borderless window mode.** The shortcuts start working with
   no extra permission. Try this first.
-- **Turn on "Shortcuts Work in Games"** in the menu or the settings window.
+- **Turn on "Shortcuts Work in Games"** in the menu or the Shortcuts section.
   CamCycle then watches for the keystrokes directly with an event tap, which
   sees them before the game does.
 
 The second option needs **Accessibility** access, and that grant is broad: an
 app with it can see everything you type, in every app, including passwords.
-CamCycle only inspects `⌃⌘`+digit and `⌃⌘A` and passes everything else through
-untouched — see [`GameModeHotKeys.swift`](CamCycle/GameModeHotKeys.swift) — but
-the grant itself does not know that. It is off by default and you should leave
-it off unless you need it.
+CamCycle acts only on exact matches for the combinations in its shortcut
+table — the same table the Shortcuts section shows — and passes everything
+else through untouched, including held-key repeats of its own shortcuts; see
+[`GameModeHotKeys.swift`](CamCycle/GameModeHotKeys.swift). The grant itself
+does not know that. It is off by default and you should leave it off unless
+you need it.
+
+## Preferences
+
+- **Follow system appearance** — off by default; CamCycle keeps its dark look
+  whatever the system is set to. On, it follows light and dark with the
+  system. Either way the window alone changes; the menus and dialogs keep the
+  system look.
+- **Open at Login** and **Start hidden** — with both on, CamCycle comes up in
+  the Dock and menu bar with no window; the Dock icon opens it.
+- The window remembers its size, position, the section you were in and
+  whether the preview was collapsed. Reduce Motion in System Settings turns
+  off its animations.
 
 ## Privacy
 
 CamCycle has no network code. Video never leaves your Mac: frames go from the
-camera, through the app, into the virtual camera, and nowhere else. Nothing is
-recorded, and there is no analytics or telemetry of any kind.
+camera, through the app, into the virtual camera, and nowhere else. Background
+blur runs on-device with Apple's Vision framework, in the app's own process.
+Nothing is recorded, and there is no analytics or telemetry of any kind. The
+one file CamCycle reads is the picture you choose for the Be Right Back card,
+once, when you choose it and at launch.
 
 ## How it works
 
 ```
-physical camera ──► CamCycle.app ──► sink stream ──► CamCycleExtension ──► source stream ──► Zoom / Meet / …
-                    (AVFoundation)   (CoreMediaIO)   (virtual camera)
+main camera ───► CameraFeed ─┐
+                             ├─► FrameProcessor ──► sink stream ──► CamCycleExtension ──► source stream ──► Zoom / Meet / …
+overlay camera ► CameraFeed ─┘   (framing, colour,  (CoreMediaIO)   (virtual camera)
+                                  blur, inset, tag)        │
+  Vision person segmentation ─────────┘                    └──► preview (the same buffer, zero-copy)
 ```
 
 - **CamCycleExtension** is a CoreMediaIO camera extension. It publishes the
   `CamCycle` device with two streams: a *source* stream that other apps read,
   and a *sink* stream that acts as a private inbox. It relays sink to source,
-  and draws a placeholder card whenever nothing is feeding it.
-- **CamCycle.app** captures the selected camera, scales each frame to 1280×720
-  NV12 (`420v`, BT.709 video range), and enqueues it on the sink stream.
+  and draws a placeholder card whenever nothing is feeding it. It is unchanged
+  in 2.0.
+- **CamCycle.app** captures the selected camera (and, when the overlay is on,
+  a second one in its own session), runs each frame through the effects chain
+  on one processing queue, renders the result as 1280×720 NV12 (`420v`,
+  BT.709 video range), and enqueues it on the sink stream. The very same
+  buffer is handed to the preview's display layer, so the preview is the
+  output rather than a rendition of it.
 
 Switching cameras is just swapping the `AVCaptureSession` input, so the
-extension needs no control channel at all — it only ever sees video.
+extension needs no control channel at all — it only ever sees video. There is
+still exactly one hop between a camera frame and the sink: every stage runs
+synchronously on the processing queue or hands its result over through a
+latest-wins slot, and a slow render makes AVFoundation drop the next camera
+frame rather than letting a backlog build. Segmentation is the exception by
+design: it runs on its own queue, one request at a time, and the processor
+uses whatever mask is newest.
+
+With every effect at its default the chain is the single scale-and-render that
+1.8 shipped; each stage is skipped outright when its settings are identity.
+
+### What is stored
+
+Everything lives in the app's UserDefaults; nothing is written elsewhere.
+
+| Key | What |
+| --- | --- |
+| `SelectedCameraUniqueID`, `ExcludedFromRotation`, `AutoSwitchInterval`, `AutoSwitchEnabled`, `ShortcutsWorkInGames` | As in 1.x |
+| `MirrorOutgoingImage` | The 1.x mirror switch, read once as the starting point for cameras that have no framing of their own |
+| `GlobalEffectSettings` | Colour, blur strength and quality, name tag, overlay layout, Be Right Back card (JSON) |
+| `CameraPresets` | Zoom, pan, rotation and mirror per camera unique ID (JSON) |
+| `BeRightBackImageBookmark` | A bookmark to the chosen picture |
+| `ShortcutBindings` | The shortcut table, only while it differs from the defaults (JSON) |
+| `StartHidden`, `AppearanceFollowsSystem`, `PreviewCollapsed`, `LastSection` | Window and startup preferences |
+
+Whether blur is on and whether Be Right Back is showing are deliberately not
+stored: both start off at every launch.
 
 ### Why NV12
 
@@ -138,9 +301,9 @@ into, but Chromium's macOS capture recognises only `420v`/`420f`, `yuvs`,
 `2vuy` and MJPEG, and a device whose formats it does not recognise never
 appears in its camera picker. That is Chrome, Slack, Discord and every other
 Electron app. Real cameras expose `420v`, so it is also the format the app
-asks the physical camera for, and CoreImage scales straight into it with no
-BGRA step. The extension's placeholder card is drawn once with CoreGraphics
-and converted to NV12 with vImage, then reused.
+asks the physical camera for, and CoreImage renders the finished frame
+straight into it with no BGRA step. The extension's placeholder card is drawn
+once with CoreGraphics and converted to NV12 with vImage, then reused.
 
 ### Guarding the sink
 
@@ -192,6 +355,10 @@ xcodebuild -project CamCycle.xcodeproj -scheme CamCycle -configuration Release \
 
 Then export with the `developer-id` method and notarize.
 
+The app icon is generated, not drawn by hand: `swift Scripts/make-icon.swift`
+writes the ten PNGs and `Contents.json` into the asset catalog from
+CoreGraphics paths, each size at its own pixel size.
+
 ### Versioning
 
 The app and the extension are versioned separately on purpose. The project-level
@@ -206,9 +373,12 @@ something under `CamCycleExtension/` or `Shared/` changes:
   than the installed one. If the extension inherited the app's version, every
   app-only release would demand a pointless extension reinstall.
 
-The switch from BGRA to NV12 is an example of a release that changes both: the
+2.0 is an example of a release that changes only the app: the window, the
+effects, the overlay and the shortcuts all live on the app side of the sink, so
+the app moved from 1.8 to 2.0 while the extension stayed at 1.7 and needed no
+new approval. The switch from BGRA to NV12 before it was the other kind — the
 extension's advertised format moved, so it went from 1.6 to 1.7 and the app
-from 1.7 to 1.8. A change to the menu alone would have moved only the app.
+from 1.7 to 1.8.
 
 ### Reconnecting after an extension update
 
@@ -216,7 +386,8 @@ Replacing the extension starts a new process with new streams, but the old
 device object ID can be reused, so "is my device still listed" is not a valid
 liveness check. The app reconnects on any of three signals: the CoreMediaIO
 device list changing, the installed extension version changing, or the
-extension not draining the sink queue for two seconds.
+extension not draining the sink queue for two seconds. **Reconnect** in the
+*Extension & Status* section forces it by hand.
 
 ### Debugging
 
@@ -229,24 +400,61 @@ log show --last 5m --info --debug --predicate 'process == "sysextd"'
 `sysextd` states the real reason for an extension failure almost verbatim, while
 the error surfaced to the app is generic. Go there first.
 
+The *Diagnostics* card shows frames per second, render time, segmentation time
+and frames dropped for want of a buffer, and **Copy diagnostic summary** puts
+versions, extension state, cameras, effects and the shortcut table on the
+pasteboard. The processor and the segmenter emit `render` and `segment`
+signpost intervals under the `dev.arlint.CamCycle` subsystem for Instruments.
+
+### Testing 2.0
+
+The video path cannot be exercised by a build machine — the extension has to be
+approved by a person — so this is the manual acceptance pass for a release:
+
+1. Launch: the window opens, the Dock icon and `⌘Tab` entry are there.
+2. Close the window: CamCycle keeps running; a Dock click reopens it at the
+   same section and frame.
+3. Turn on *Start hidden*, relaunch: no window; the Dock click opens it.
+4. The preview shows `LIVE · 30 fps` and matches Zoom or Meet frame for frame
+   (turn on the name tag as a reference).
+5. Try each effect, then *Reset effects*; a per-camera zoom comes back after
+   switching away and back.
+6. Blur at *Balanced* holds at least 25 fps on Apple silicon (fps badge); try
+   *Fast* and *Accurate*, and look for the *Reduced to …* hint if it steps down.
+7. Overlay in every corner and size; swap via `⌃⌘n` and via a click;
+   Auto-Switch and `⌃⌘0` skip the overlay camera.
+8. Be Right Back: the camera light stays on, resume is instant, the image card
+   works, Pause plus Be Right Back still shows the card.
+9. Rebind `⌃⌘P` to `⌥⌘P`: chips update everywhere, the old combination does
+   nothing, game mode honours the new one, duplicate and modifier-less
+   combinations are rejected, *Restore defaults* undoes it.
+10. With an older extension installed the app still offers *Update* and
+    reconnects afterwards; *Reconnect* works.
+11. Reduce Motion, VoiceOver over the sidebar, preview, sliders and recorders,
+    and *Follow system appearance*.
+12. `⌘Q` releases the cameras.
+
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `CamCycle/AppDelegate.swift` | Status item and menu, built from the model |
-| `CamCycle/AppModel.swift` | The one source of truth: owns every component, publishes state, takes intents |
-| `CamCycle/SettingsView.swift` | The settings window's SwiftUI form |
-| `CamCycle/SettingsWindowController.swift` | Hosts the single settings window from AppKit |
-| `CamCycle/Dialogs.swift` | Alerts the menu and window share |
+| `CamCycle/CamCycleApp.swift` | AppKit entry point |
+| `CamCycle/AppDelegate.swift` | Lifecycle, status item, Dock menu, the main window |
+| `CamCycle/AppModel.swift`, `AppModel+Effects.swift`, `AppModel+Shortcuts.swift` | The one source of truth: owns every component, publishes state, takes intents |
+| `CamCycle/Window/` | Theme tokens, components, window controller, menus, sidebar, preview panel and the seven panes |
+| `CamCycle/Pipeline/` | Effect settings and persistence, the effects chain, segmentation, preview relay, camera feeds |
+| `CamCycle/Shortcuts/` | Key combos, the persisted shortcut table, symbol formatting, the recorder |
+| `CamCycle/Dialogs.swift` | Alerts the menus and window share |
 | `CamCycle/SystemSettingsPane.swift` | Deep links into System Settings |
 | `CamCycle/CameraCatalog.swift` | Device discovery, selection, rotation membership |
-| `CamCycle/CaptureEngine.swift` | Capture, scale, mirror |
+| `CamCycle/CaptureEngine.swift` | Pipeline coordinator: feeds → effects → sink and preview |
 | `CamCycle/VirtualCameraSink.swift` | CoreMediaIO client for the sink stream |
-| `CamCycle/HotKeyManager.swift` | Global shortcuts via Carbon |
+| `CamCycle/HotKeyManager.swift` | Global shortcuts via Carbon; owns the shortcut table |
 | `CamCycle/GameModeHotKeys.swift` | Event tap fallback for full-screen games |
 | `CamCycle/AutoSwitcher.swift` | Timed rotation between the enabled cameras |
 | `CamCycle/SystemExtensionManager.swift` | Install / remove the extension |
 | `CamCycle/ExtensionStatusMonitor.swift` | Asks `sysextd` what is installed, approved or pending, and whether it is out of date |
+| `Scripts/make-icon.swift` | Draws the app icon set (`swift Scripts/make-icon.swift`) |
 | `CamCycleExtension/` | The virtual camera itself |
 | `Shared/` | Constants both targets compile |
 
