@@ -460,4 +460,6 @@ approved by a person — so this is the manual acceptance pass for a release:
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Proprietary. Source is available to read; the official release binaries may be
+used personally or internally. Copying, modifying, or redistributing the code
+requires written permission. See [LICENSE](LICENSE).
