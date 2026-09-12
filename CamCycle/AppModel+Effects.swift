@@ -82,6 +82,20 @@ extension AppModel {
         updateEffects { $0.camera = self.initialPreset }
     }
 
+    // MARK: Safe area
+
+    /// The menu's way in; the Effects pane writes the field directly.
+    func setSafeArea(_ area: SafeArea) {
+        updateEffects { $0.framing.safeArea = area }
+    }
+
+    /// The safe area describes the apps on the other end, not an effect, so
+    /// like the overlay layout it has its own reset rather than riding on
+    /// *Reset effects*.
+    func resetFraming() {
+        updateEffects { $0.framing = Framing() }
+    }
+
     // MARK: Overlay camera
 
     /// The main camera is never offered, and never accepted.
@@ -210,8 +224,12 @@ extension AppModel {
 
     /// Half the overflow per axis in output pixels at the current zoom; zero
     /// means that axis cannot pan. Drives the pan sliders and drag-to-pan.
+    /// Measured against the rectangle the picture is actually framed into —
+    /// the safe area in fit mode — so the sliders and the processor agree.
     var panTravel: CGSize {
-        FrameGeometry.panTravel(sourceExtent: selectedCameraExtent, preset: effects.camera, output: FrameProcessor.output)
+        let frame = FrameGeometry.pictureFrame(framing: effects.framing, output: FrameProcessor.output)
+        return FrameGeometry.panTravel(
+            sourceExtent: selectedCameraExtent, preset: effects.camera, output: frame.rect, fitsWhole: frame.fitsWhole)
     }
 
     /// Cameras that cycling and the rotation must not land on.

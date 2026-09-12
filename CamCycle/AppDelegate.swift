@@ -149,6 +149,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.resetEffects()
     }
 
+    /// `sender.representedObject` is the `SafeArea` raw value.
+    @objc func setSafeArea(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let area = SafeArea(rawValue: raw) else { return }
+        model.setSafeArea(area)
+    }
+
     // MARK: System
 
     @objc func toggleGameMode() {

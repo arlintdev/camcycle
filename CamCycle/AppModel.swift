@@ -627,6 +627,10 @@ final class AppModel: ObservableObject {
     /// beyond camera names, and nothing the window does not already show.
     var diagnosticSummary: String {
         let effectsOn = [
+            effects.framing.safeArea == .widescreen
+                ? nil
+                : "safe area \(effects.framing.safeArea.title)"
+                    + (effects.framing.isFitActive ? " fit, \(effects.framing.fill.rawValue) bands" : ""),
             effects.color.isIdentity ? nil : "colour",
             effects.blur.enabled ? "blur \(effects.blur.activeQuality.rawValue)" : nil,
             effects.nameTag.enabled ? "name tag" : nil,

@@ -92,6 +92,102 @@ struct CameraPreset: Equatable, Codable, Sendable {
     }
 }
 
+// MARK: - Safe area
+
+/// The part of the 16:9 frame a consumer is guaranteed to show. Slack crops
+/// the camera to a centred square and Meet/Zoom gallery tiles often crop to
+/// 4:3, so anything anchored to the frame's corners is cut off there. Every
+/// corner-anchored element is placed relative to this rectangle instead.
+enum SafeArea: String, Codable, CaseIterable, Sendable {
+    /// The whole frame; positions are exactly what they were before 2.1.
+    case widescreen
+    /// 4:3, the centred 960×720.
+    case standard
+    /// 1:1, the centred 720×720.
+    case square
+
+    var title: String {
+        switch self {
+        case .widescreen: return "Widescreen"
+        case .standard: return "4:3"
+        case .square: return "Square"
+        }
+    }
+
+    /// The short label the preview guide carries, naming the app it stands for.
+    var guideLabel: String {
+        switch self {
+        case .widescreen: return "16:9"
+        case .standard: return "4:3"
+        case .square: return "Square (Slack)"
+        }
+    }
+
+    /// Width over height.
+    var aspectRatio: CGFloat {
+        switch self {
+        case .widescreen: return 16.0 / 9
+        case .standard: return 4.0 / 3
+        case .square: return 1
+        }
+    }
+
+    /// The safe rectangle, full height and centred, inside `output`. The
+    /// widescreen case returns `output` itself rather than a computed rect so
+    /// the default layout cannot drift by a rounding error.
+    func rect(in output: CGRect) -> CGRect {
+        guard self != .widescreen else { return output }
+        let width = min(output.width, (output.height * aspectRatio).rounded())
+        return CGRect(
+            x: output.minX + ((output.width - width) / 2).rounded(), y: output.minY,
+            width: width, height: output.height)
+    }
+}
+
+/// What fills the frame outside the safe area when the picture is fitted
+/// inside it.
+enum SafeAreaFill: String, Codable, CaseIterable, Sendable {
+    /// A blurred, darkened copy of the aspect-filled picture, so the bands
+    /// read as background rather than as a mistake.
+    case blurred
+    case black
+}
+
+/// The safe area and how the picture relates to it. Global: it describes the
+/// apps on the other end, not a camera.
+struct Framing: Equatable, Codable, Sendable {
+    var safeArea: SafeArea = .widescreen
+    /// The preview's guide, drawn only in the window and never into a frame.
+    var showsGuide = true
+    /// Aspect-fit the picture into the safe area rather than letting the
+    /// consumer crop it; off by default because most people want the full
+    /// frame where it is shown in full.
+    var fitsInsideSafeArea = false
+    var fill: SafeAreaFill = .blurred
+
+    init() {}
+
+    /// The guide is meaningful only when the safe area is smaller than the frame.
+    var guideIsVisible: Bool { safeArea != .widescreen && showsGuide }
+
+    /// Fit mode changes nothing when the safe area is the whole frame.
+    var isFitActive: Bool { safeArea != .widescreen && fitsInsideSafeArea }
+
+    private enum CodingKeys: String, CodingKey {
+        case safeArea, showsGuide, fitsInsideSafeArea, fill
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = Framing()
+        safeArea = try container.decodeIfPresent(SafeArea.self, forKey: .safeArea) ?? defaults.safeArea
+        showsGuide = try container.decodeIfPresent(Bool.self, forKey: .showsGuide) ?? defaults.showsGuide
+        fitsInsideSafeArea =
+            try container.decodeIfPresent(Bool.self, forKey: .fitsInsideSafeArea) ?? defaults.fitsInsideSafeArea
+        fill = try container.decodeIfPresent(SafeAreaFill.self, forKey: .fill) ?? defaults.fill
+    }
+}
+
 // MARK: - Colour
 
 /// Slider values, all centred on zero so "no adjustment" is the zero vector
@@ -254,7 +350,7 @@ struct OverlayLayout: Equatable, Codable, Sendable {
     var enabled = false
     var cameraUniqueID: String?
     var corner: Corner = .bottomTrailing
-    /// Inset width as a fraction of the output width; the inset is always 16:9.
+    /// Inset width as a fraction of the safe area's width (the output width at Widescreen); the inset is always 16:9.
     var sizeFraction: Double = 0.25
     var cornerRadius: Double = 12
     var border = OverlayBorder()
@@ -376,6 +472,7 @@ struct CodableColor: Equatable, Codable, Sendable {
 /// not part of the encoded form; the rest is global and persists as one blob.
 struct EffectSettings: Equatable, Codable, Sendable {
     var camera = CameraPreset()
+    var framing = Framing()
     var color = ColorAdjustments()
     var blur = BackgroundBlur()
     var nameTag = NameTag()
@@ -395,12 +492,14 @@ struct EffectSettings: Equatable, Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case color, blur, nameTag, overlay, beRightBack
+        case framing, color, blur, nameTag, overlay, beRightBack
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = EffectSettings()
+        // Absent in every 2.0 blob; the default is the 2.0 behaviour.
+        framing = try container.decodeIfPresent(Framing.self, forKey: .framing) ?? defaults.framing
         color = try container.decodeIfPresent(ColorAdjustments.self, forKey: .color) ?? defaults.color
         blur = try container.decodeIfPresent(BackgroundBlur.self, forKey: .blur) ?? defaults.blur
         nameTag = try container.decodeIfPresent(NameTag.self, forKey: .nameTag) ?? defaults.nameTag

@@ -105,6 +105,8 @@ struct OverlayPane: View {
             SettingRow("Corner") {
                 cornerGrid
             }
+            Footnote(
+                "With a safe area set in Effects ▸ Framing, the corner and size are relative to that area rather than the whole frame, so apps that crop still show the inset.")
             ValueSlider(
                 title: "Size", value: model.effectsBinding(\.overlay.sizeFraction), range: OverlayLayout.sizeRange,
                 step: 0.01, defaultValue: 0.25, format: ValueFormat.percent,

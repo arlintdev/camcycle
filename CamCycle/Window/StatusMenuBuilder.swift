@@ -38,6 +38,7 @@ struct StatusMenuBuilder {
         menu.addItem(beRightBackItem())
         menu.addItem(autoSwitchItem())
         menu.addItem(mirrorItem())
+        menu.addItem(safeAreaItem())
 
         menu.addItem(.separator())
 
@@ -151,6 +152,26 @@ struct StatusMenuBuilder {
     private func mirrorItem() -> NSMenuItem {
         let item = action("Mirror Image", #selector(AppDelegate.toggleMirror))
         item.state = model.isMirrored ? .on : .off
+        return item
+    }
+
+    /// "Safe Area: Square" with the three choices; the one place the safe
+    /// area can be switched without opening the window, for the moment a
+    /// Slack call starts.
+    private func safeAreaItem() -> NSMenuItem {
+        let current = model.effects.framing.safeArea
+        let item = NSMenuItem(title: "Safe Area: \(current.title)", action: nil, keyEquivalent: "")
+        item.toolTip = "Keeps the overlay inset and name tag inside the part of the picture apps such as Slack show."
+
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        for area in SafeArea.allCases {
+            let choice = action(area.title, #selector(AppDelegate.setSafeArea(_:)))
+            choice.representedObject = area.rawValue
+            choice.state = area == current ? .on : .off
+            submenu.addItem(choice)
+        }
+        item.submenu = submenu
         return item
     }
 

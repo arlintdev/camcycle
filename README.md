@@ -78,8 +78,9 @@ the top.
 
 - **Preview & Cameras** — the camera list with each one's shortcut and rotation
   membership, and the **Be Right Back** card editor.
-- **Effects** — per-camera zoom, pan, rotation and mirror; brightness,
-  contrast, saturation, warmth and sharpness; background blur; a name tag.
+- **Effects** — the safe area for apps that crop; per-camera zoom, pan,
+  rotation and mirror; brightness, contrast, saturation, warmth and
+  sharpness; background blur; a name tag.
 - **Overlay** — a second camera as a picture-in-picture inset.
 - **Auto-Switch** — the rotation timer and its members.
 - **Shortcuts** — the global table with a recorder per shortcut, and
@@ -141,7 +142,39 @@ outgoing video.
 
 **Reset effects** (Effects header, Preferences, or the Camera menu) puts
 colour, blur, the name tag and the current camera's framing back to their
-defaults.
+defaults. The safe area below has its own Reset.
+
+## Framing for Slack and other apps that crop
+
+CamCycle always sends a 16:9 frame, but not every app shows all of it. Slack
+shows a centred square — the middle 720×720 of the 1280×720 — and Meet and
+Zoom gallery tiles often crop to 4:3. An overlay inset or a name tag anchored
+to the corner of the full frame is cut off or half visible there.
+
+The **Framing** card at the top of the Effects section sets a **safe area**:
+*Widescreen* (the whole frame, the default), *4:3* (the centred 960×720) or
+*Square* (the centred 720×720). It is global, remembered, and does three
+things:
+
+- **Anchoring.** The overlay inset and the name tag are placed relative to the
+  safe area rather than the frame — its corners, its bottom-centre, its width
+  for the inset's size percentage — with the margins scaled to match, so what
+  Slack shows is the layout you designed, only cropped. At *Widescreen* nothing
+  moves: the output is identical to 2.0.
+- **Guide.** With a safe area set, the live preview outlines it in the accent
+  colour, dims everything outside it and labels it *Square (Slack)* or *4:3*, so
+  you see exactly what the cropping app will show. *Show guide in preview*
+  turns it off. The guide is window chrome only; it is never drawn into the
+  outgoing video.
+- **Fit mode.** *Keep the whole picture inside the safe area* aspect-fits the
+  camera picture into the safe area instead of letting the app crop it, and
+  fills the sides with either a blurred, darkened copy of the picture (the
+  default) or black. It is off by default; when it is off only the anchoring
+  and the guide change. Zoom and pan still work inside the fitted picture, and
+  drag-to-pan follows.
+
+The safe area can also be switched from the menu bar item (**Safe Area**), for
+the moment a Slack call starts.
 
 ## Overlay camera
 
@@ -284,7 +317,7 @@ Everything lives in the app's UserDefaults; nothing is written elsewhere.
 | --- | --- |
 | `SelectedCameraUniqueID`, `ExcludedFromRotation`, `AutoSwitchInterval`, `AutoSwitchEnabled`, `ShortcutsWorkInGames` | As in 1.x |
 | `MirrorOutgoingImage` | The 1.x mirror switch, read once as the starting point for cameras that have no framing of their own |
-| `GlobalEffectSettings` | Colour, blur strength and quality, name tag, overlay layout, Be Right Back card (JSON) |
+| `GlobalEffectSettings` | Safe area and fit mode, colour, blur strength and quality, name tag, overlay layout, Be Right Back card (JSON) |
 | `CameraPresets` | Zoom, pan, rotation and mirror per camera unique ID (JSON) |
 | `BeRightBackImageBookmark` | A bookmark to the chosen picture |
 | `ShortcutBindings` | The shortcut table, only while it differs from the defaults (JSON) |
@@ -376,7 +409,8 @@ something under `CamCycleExtension/` or `Shared/` changes:
 2.0 is an example of a release that changes only the app: the window, the
 effects, the overlay and the shortcuts all live on the app side of the sink, so
 the app moved from 1.8 to 2.0 while the extension stayed at 1.7 and needed no
-new approval. The switch from BGRA to NV12 before it was the other kind — the
+new approval. 2.1 (the safe area) is another: the app moved to 2.1 and the
+extension stayed at 1.7. The switch from BGRA to NV12 before it was the other kind — the
 extension's advertised format moved, so it went from 1.6 to 1.7 and the app
 from 1.7 to 1.8.
 
@@ -423,6 +457,9 @@ approved by a person — so this is the manual acceptance pass for a release:
    *Fast* and *Accurate*, and look for the *Reduced to …* hint if it steps down.
 7. Overlay in every corner and size; swap via `⌃⌘n` and via a click;
    Auto-Switch and `⌃⌘0` skip the overlay camera.
+   Then set the safe area to *Square*: the guide appears, the inset and name
+   tag move inside it and Slack's preview shows them whole; fit mode with
+   blurred and black sides; back at *Widescreen* the picture is as before.
 8. Be Right Back: the camera light stays on, resume is instant, the image card
    works, Pause plus Be Right Back still shows the card.
 9. Rebind `⌃⌘P` to `⌥⌘P`: chips update everywhere, the old combination does
