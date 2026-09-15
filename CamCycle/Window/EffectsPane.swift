@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Effects: the safe area, colour, background blur, the name tag and the Be
 /// Right Back card — everything global that is not the shot itself; the
-/// per-camera framing lives on each camera's row on Preview & Cameras. Every
+/// per-source framing lives on each source's row on Preview & Sources. Every
 /// control writes through `updateEffects`, so the preview and the virtual
 /// camera change together.
 struct EffectsPane: View {
@@ -97,7 +97,7 @@ struct EffectsPane: View {
     // MARK: Colour
 
     private var colourCard: some View {
-        Card("Colour", subtitle: "Applied to the main camera before the overlays and name tag.") {
+        Card("Colour", subtitle: "Applied to the main picture before the overlays and name tag.") {
             ValueSlider(
                 title: "Brightness", value: model.effectsBinding(\.color.brightness), range: -1...1,
                 format: ValueFormat.signedPercent, spoken: ValueFormat.spokenSignedPercent)

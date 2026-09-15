@@ -183,7 +183,7 @@ private struct SidebarFooter: View {
                 IconButton(
                     symbol: model.isPaused ? "play.fill" : "pause.fill",
                     label: "\(model.isPaused ? "Resume" : "Pause") sharing, shortcut \(model.shortcutSpokenLabel(for: .togglePause))",
-                    help: "\(model.isPaused ? "Resume" : "Pause") sharing (\(model.shortcutLabel(for: .togglePause))). Pausing releases every camera.",
+                    help: "\(model.isPaused ? "Resume" : "Pause") sharing (\(model.shortcutLabel(for: .togglePause))). Pausing releases every camera and screen.",
                     isOn: model.isPaused
                 ) {
                     model.togglePause()
@@ -191,7 +191,7 @@ private struct SidebarFooter: View {
                 IconButton(
                     symbol: "hand.raised.fill",
                     label: "Be Right Back, shortcut \(model.shortcutSpokenLabel(for: .toggleBeRightBack))",
-                    help: "Be Right Back (\(model.shortcutLabel(for: .toggleBeRightBack))). Sends your card; the camera stays on.",
+                    help: "Be Right Back (\(model.shortcutLabel(for: .toggleBeRightBack))). Sends your card; the sources stay on.",
                     isOn: model.isBeRightBack
                 ) {
                     model.toggleBeRightBack()
@@ -225,11 +225,11 @@ private struct SidebarFooter: View {
         if model.isBeRightBack {
             return Status(
                 headline: "Be Right Back",
-                detail: model.isPaused ? "Cameras released — card still going out" : "Sending your card",
+                detail: model.isPaused ? "Sources released — card still going out" : "Sending your card",
                 tone: .accent)
         }
         if model.isPaused {
-            return Status(headline: "Paused", detail: "No camera in use", tone: .neutral)
+            return Status(headline: "Paused", detail: "No source in use", tone: .neutral)
         }
         if extensionMissing {
             return Status(
@@ -237,8 +237,8 @@ private struct SidebarFooter: View {
                 detail: model.isPreviewActive ? "Preview only" : "Other apps can't see CamCycle yet",
                 tone: .danger)
         }
-        guard let camera = model.selectedCamera else {
-            return Status(headline: "No camera", detail: "Connect a camera to start", tone: .neutral)
+        guard let source = model.selectedSource else {
+            return Status(headline: "No source", detail: "Connect a camera or a display", tone: .neutral)
         }
         let detail: String
         if model.sinkState == .connected {
@@ -247,7 +247,7 @@ private struct SidebarFooter: View {
             detail = "Not reaching other apps"
         }
         return Status(
-            headline: "Live · \(camera.displayName)", detail: detail,
+            headline: "Live · \(source.displayName)", detail: detail,
             tone: model.sinkState == .connected ? .success : .warning)
     }
 }

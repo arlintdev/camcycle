@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// Extension & Status: what sysextd holds, whether frames reach the virtual
-/// camera, camera access, and the figures a bug report needs.
+/// camera, camera and Screen Recording access, and the figures a bug report
+/// needs.
 struct ExtensionStatusPane: View {
 
     @ObservedObject var model: AppModel
@@ -13,6 +14,7 @@ struct ExtensionStatusPane: View {
         extensionCard
         virtualCameraCard
         cameraAccessCard
+        screenRecordingCard
         diagnosticsCard
     }
 
@@ -163,6 +165,45 @@ struct ExtensionStatusPane: View {
         }
     }
 
+    // MARK: Screen Recording
+
+    /// Not attention-worthy on its own — a permission for a feature not in
+    /// use — so no sidebar dot; a screen source that holds a role without it
+    /// says so on its own row and on the preview. *Allow…* raises the system
+    /// prompt while it still can; once refused, only System Settings can
+    /// change the answer, so the deep link is what remains.
+    private var screenRecordingCard: some View {
+        Card(
+            "Screen Recording",
+            subtitle: "Needed only to share a display or window as a source. CamCycle captures it into the virtual camera and nowhere else."
+        ) {
+            HStack(spacing: Theme.Spacing.m) {
+                PillBadge(text: model.screenRecordingAccess.title, tone: screenRecordingTone, dot: true)
+                Spacer()
+                if model.screenRecordingAccess == .notDetermined {
+                    Button("Allow…") { model.requestScreenRecordingAccess() }
+                        .buttonStyle(.borderedProminent)
+                }
+                if model.screenRecordingAccess != .granted {
+                    Button("Open Privacy Settings…") { SystemSettingsPane.openScreenRecordingPrivacy() }
+                        .buttonStyle(.bordered)
+                }
+            }
+            if model.needsRelaunchForScreenRecording {
+                Footnote(
+                    "Screen Recording is allowed, but macOS applies a new grant to a running app only after a relaunch. Quit and reopen CamCycle to finish.")
+            }
+        }
+    }
+
+    private var screenRecordingTone: BadgeTone {
+        switch model.screenRecordingAccess {
+        case .granted: return .success
+        case .denied: return .danger
+        case .notDetermined: return .neutral
+        }
+    }
+
     // MARK: Diagnostics
 
     private var diagnosticsCard: some View {
@@ -181,7 +222,7 @@ struct ExtensionStatusPane: View {
                 }
             }
             HStack {
-                Footnote("Versions, extension state, cameras and effects — everything a bug report needs.")
+                Footnote("Versions, extension state, permissions, sources and effects — everything a bug report needs.")
                 Spacer()
                 Button("Copy diagnostic summary") {
                     let pasteboard = NSPasteboard.general

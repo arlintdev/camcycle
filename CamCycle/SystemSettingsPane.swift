@@ -31,6 +31,12 @@ enum SystemSettingsPane {
         open(["x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"])
     }
 
+    /// Where Screen Recording is granted; needed only to share a display or
+    /// window as a source.
+    static func openScreenRecordingPrivacy() {
+        open(["x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"])
+    }
+
     private static func open(_ candidates: [String]) {
         for candidate in candidates {
             guard let url = URL(string: candidate) else { continue }

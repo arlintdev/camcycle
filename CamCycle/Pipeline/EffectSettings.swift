@@ -403,16 +403,18 @@ enum LayerPlacement: Equatable, Codable, Sendable {
     }
 }
 
-/// One picture-in-picture layer: a camera and how its inset looks. A layer is
-/// a camera's role, which is why the camera is required — a camera-less layer
+/// One picture-in-picture layer: a source and how its inset looks. A layer is
+/// a source's role, which is why the source is required — a source-less layer
 /// would occupy one of the three slots for nothing.
 struct OverlayLayer: Equatable, Codable, Sendable {
     static let maximumCount = 3
     static let sizeRange: ClosedRange<Double> = 0.15...0.40
     static let cornerRadiusRange: ClosedRange<Double> = 0...24
 
-    var cameraUniqueID: String
-    /// False only when the layer's camera is, or was, the main camera: the
+    /// A camera or a screen. Stored under the 2.3 key `cameraUniqueID`, whose
+    /// bare unique IDs decode as camera IDs unchanged.
+    var sourceID: SourceID
+    /// False only when the layer's source is, or was, the main source: the
     /// layer keeps its place and its settings so nothing the user arranged by
     /// hand moves by itself.
     var enabled = true
@@ -425,8 +427,8 @@ struct OverlayLayer: Equatable, Codable, Sendable {
     var cornerRadius: Double = 12
     var border = OverlayBorder()
 
-    init(cameraUniqueID: String, placement: LayerPlacement = .corner(.bottomTrailing)) {
-        self.cameraUniqueID = cameraUniqueID
+    init(sourceID: SourceID, placement: LayerPlacement = .corner(.bottomTrailing)) {
+        self.sourceID = sourceID
         self.placement = placement
     }
 
@@ -440,9 +442,9 @@ struct OverlayLayer: Equatable, Codable, Sendable {
         return preset
     }
 
-    /// Everything but the camera and `enabled` at its default — drives "Reset layer".
+    /// Everything but the source and `enabled` at its default — drives "Reset layer".
     var hasDefaultAppearance: Bool {
-        var reference = OverlayLayer(cameraUniqueID: cameraUniqueID)
+        var reference = OverlayLayer(sourceID: sourceID)
         reference.enabled = enabled
         return self == reference
     }
@@ -470,16 +472,19 @@ struct OverlayLayer: Equatable, Codable, Sendable {
         return preference.first { !taken.contains($0) } ?? .bottomTrailing
     }
 
+    /// The JSON key for the source does not change: a 2.3 blob decodes with
+    /// its bare unique IDs read as camera IDs.
     private enum CodingKeys: String, CodingKey {
-        case cameraUniqueID, enabled, placement, sizeFraction, rotation, isMirrored, cornerRadius, border
+        case sourceID = "cameraUniqueID"
+        case enabled, placement, sizeFraction, rotation, isMirrored, cornerRadius, border
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        // Required: a layer without its camera is malformed, and the outer
+        // Required: a layer without its source is malformed, and the outer
         // decode drops the layers rather than inventing one.
-        cameraUniqueID = try container.decode(String.self, forKey: .cameraUniqueID)
-        let defaults = OverlayLayer(cameraUniqueID: cameraUniqueID)
+        sourceID = SourceID(rawValue: try container.decode(String.self, forKey: .sourceID))
+        let defaults = OverlayLayer(sourceID: sourceID)
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? defaults.enabled
         placement = try container.decodeIfPresent(LayerPlacement.self, forKey: .placement) ?? defaults.placement
         sizeFraction = try container.decodeIfPresent(Double.self, forKey: .sizeFraction) ?? defaults.sizeFraction
@@ -639,7 +644,7 @@ struct EffectSettings: Equatable, Codable, Sendable {
             // A 2.2 overlay becomes the first layer. Its rotation and mirror
             // lived in the overlay camera's preset, which only the model can
             // reach, so they are filled in there.
-            var layer = OverlayLayer(cameraUniqueID: cameraUniqueID, placement: .corner(legacy.corner))
+            var layer = OverlayLayer(sourceID: .camera(cameraUniqueID), placement: .corner(legacy.corner))
             layer.enabled = legacy.enabled
             layer.sizeFraction = legacy.sizeFraction
             layer.cornerRadius = legacy.cornerRadius

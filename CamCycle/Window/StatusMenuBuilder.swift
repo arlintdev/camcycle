@@ -1,12 +1,16 @@
 import AppKit
 
 /// Builds every AppKit menu from the model: the status item's menu, the Dock
-/// menu, and the Camera menu in the menu bar.
+/// menu, and the Source menu in the menu bar.
 ///
 /// One builder so the three agree on titles, checkmarks and key equivalents
-/// — the Dock menu is a subset of the status menu, and the Camera menu is
+/// — the Dock menu is a subset of the status menu, and the Source menu is
 /// the sharing half of it.
 struct StatusMenuBuilder {
+
+    /// Menu item images are 16 pt; a symbol beside each name is what makes a
+    /// display or a window recognisable in a list of names.
+    private static let itemImageSize = NSSize(width: 16, height: 16)
 
     private unowned let model: AppModel
     private unowned let target: AppDelegate
@@ -30,8 +34,8 @@ struct StatusMenuBuilder {
         }
 
         menu.addItem(.separator())
-        menu.addItem(header("Cameras"))
-        addCameraList(to: menu)
+        menu.addItem(header("Sources"))
+        addSourceList(to: menu)
 
         menu.addItem(.separator())
         menu.addItem(pauseItem())
@@ -69,22 +73,22 @@ struct StatusMenuBuilder {
         return menu
     }
 
-    /// Right-click on the Dock icon: the window, the cameras, and the two
+    /// Right-click on the Dock icon: the window, the sources, and the two
     /// states worth toggling without opening anything.
     func dockMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(action("Open CamCycle", #selector(AppDelegate.openMainWindow)))
         menu.addItem(.separator())
-        addCameraList(to: menu)
+        addSourceList(to: menu)
         menu.addItem(.separator())
         menu.addItem(pauseItem())
         menu.addItem(beRightBackItem())
         return menu
     }
 
-    /// The Camera menu in the menu bar, rebuilt each time it opens.
-    func cameraMenuItems() -> [NSMenuItem] {
+    /// The Source menu in the menu bar, rebuilt each time it opens.
+    func sourceMenuItems() -> [NSMenuItem] {
         var items: [NSMenuItem] = []
         items.append(pauseItem())
         items.append(beRightBackItem())
@@ -93,43 +97,57 @@ struct StatusMenuBuilder {
         items.append(mirrorItem())
         items.append(action("Reset Effects", #selector(AppDelegate.resetEffects)))
         items.append(.separator())
-        if model.cameras.isEmpty {
-            items.append(disabled("No cameras found"))
+        if model.sources.isEmpty {
+            items.append(disabled("No sources found"))
         } else {
-            items.append(contentsOf: cameraItems())
+            items.append(contentsOf: sourceItems())
         }
         return items
     }
 
     // MARK: Shared items
 
-    private func addCameraList(to menu: NSMenu) {
-        if model.cameras.isEmpty {
-            menu.addItem(disabled("No cameras found"))
+    private func addSourceList(to menu: NSMenu) {
+        if model.sources.isEmpty {
+            menu.addItem(disabled("No sources found"))
             return
         }
-        cameraItems().forEach(menu.addItem)
+        sourceItems().forEach(menu.addItem)
         menu.addItem(.separator())
         menu.addItem(cycleItem())
     }
 
-    private func cameraItems() -> [NSMenuItem] {
-        model.cameras.enumerated().map { offset, device in
+    /// Every source, cameras and screens alike, each with its type glyph; a
+    /// window that cannot be found right now is listed but not selectable.
+    private func sourceItems() -> [NSMenuItem] {
+        model.sources.enumerated().map { offset, source in
             let position = offset + 1
             let item = action(
-                device.displayName, #selector(AppDelegate.selectCamera(_:)),
+                source.displayName, #selector(AppDelegate.selectSource(_:)),
                 shortcut: position <= 9 ? .selectCamera(position) : nil)
             item.tag = position
-            item.state = model.isSelected(device) ? .on : .off
-            if case .overlay(let index, true) = model.role(of: device) {
+            item.image = Self.image(for: source)
+            item.state = model.isSelected(source) ? .on : .off
+            item.isEnabled = source.isAvailable
+            if case .overlay(let index, true) = model.role(of: source) {
                 item.toolTip = "Overlay \(index + 1). Selecting it turns that overlay off."
             }
             return item
         }
     }
 
+    /// The source's glyph as a template image, so it takes the menu's text
+    /// colour in both appearances.
+    private static func image(for source: Source) -> NSImage? {
+        guard let image = NSImage(systemSymbolName: source.symbolName, accessibilityDescription: source.kindDescription)
+        else { return nil }
+        image.isTemplate = true
+        image.size = itemImageSize
+        return image
+    }
+
     private func cycleItem() -> NSMenuItem {
-        action("Cycle to Next Camera", #selector(AppDelegate.cycleCamera), shortcut: .cycleNext)
+        action("Cycle to Next Source", #selector(AppDelegate.cycleSource), shortcut: .cycleNext)
     }
 
     private func pauseItem() -> NSMenuItem {
@@ -137,7 +155,7 @@ struct StatusMenuBuilder {
             model.isPaused ? "Resume Sharing" : "Pause Sharing", #selector(AppDelegate.togglePause),
             shortcut: .togglePause)
         item.toolTip =
-            "Releases every camera so the indicator light goes out and other apps can use them."
+            "Releases every camera and screen so the indicator lights go out and other apps can use the cameras."
         return item
     }
 
@@ -145,7 +163,7 @@ struct StatusMenuBuilder {
         let item = action("Be Right Back", #selector(AppDelegate.toggleBeRightBack), shortcut: .toggleBeRightBack)
         item.state = model.isBeRightBack ? .on : .off
         item.toolTip =
-            "Sends your Be Right Back card instead of video. The camera stays on, so coming back is instant."
+            "Sends your Be Right Back card instead of video. The sources stay on, so coming back is instant."
         return item
     }
 
@@ -182,7 +200,7 @@ struct StatusMenuBuilder {
             #selector(AppDelegate.toggleAutoSwitch), shortcut: .toggleAutoSwitch)
     }
 
-    /// "Auto-Switch" with the interval choices and which cameras take part.
+    /// "Auto-Switch" with the interval choices and which sources take part.
     private func autoSwitchItem() -> NSMenuItem {
         let item = NSMenuItem(
             title: model.isAutoSwitching
@@ -214,15 +232,16 @@ struct StatusMenuBuilder {
         }
 
         submenu.addItem(.separator())
-        submenu.addItem(header("Cameras in Rotation"))
+        submenu.addItem(header("Sources in Rotation"))
 
-        if model.cameras.isEmpty {
-            submenu.addItem(disabled("No cameras found"))
+        if model.sources.isEmpty {
+            submenu.addItem(disabled("No sources found"))
         } else {
-            for device in model.cameras {
-                let member = action(device.displayName, #selector(AppDelegate.toggleRotationMembership(_:)))
-                member.representedObject = device.uniqueID
-                member.state = model.isInRotation(device) ? .on : .off
+            for source in model.sources {
+                let member = action(source.displayName, #selector(AppDelegate.toggleRotationMembership(_:)))
+                member.representedObject = source.id.rawValue
+                member.image = Self.image(for: source)
+                member.state = model.isInRotation(source) ? .on : .off
                 submenu.addItem(member)
             }
         }

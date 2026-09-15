@@ -37,6 +37,14 @@ per-frame artwork is IOSurface-backed so CoreImage reads it without a copy (§8)
 in `PipelineStats` and logs it once a second at debug level (§10). Output, behaviour and every
 security property are unchanged.
 
+**2.4 then adds the screen as a source** (§24): a `Source` is a camera *or* a display, window or
+application, named by a `SourceID` whose camera spelling is the bare `uniqueID` every 2.3 key already
+stores; `CameraCatalog` becomes `SourceCatalog`; each of the four feed slots pairs the untouched
+`CameraFeed` with a `ScreenSourceFeed` over ScreenCaptureKit; a screen frame is held rather than
+aged and a screen main source is clocked by the `FrameTicker`; Screen Recording joins Camera on
+Extension & Status; windows and apps come from `SCContentSharingPicker`. The extension stays at 1.7;
+the app moves 2.3 → 2.4 (§18).
+
 ---
 
 ## 0. Hard constraints (restated, non-negotiable)
@@ -70,7 +78,7 @@ designs disagreed and what this document does.
 | Be Right Back emission | **Timer-driven** (`FrameTicker`, 30 fps on the processing queue) emitting one cached 420v card buffer. Camera frames are dropped at the delegate while BRB is on. | Works with Pause + BRB (cameras released, card still goes out, extension's stall detector stays satisfied) and with no camera at all. A camera-clocked card stops when the camera stops. |
 | Preview presentation | `AVSampleBufferDisplayLayer.sampleBufferRenderer` fed a **separate per-frame `CMSampleBuffer` wrapper carrying `kCMSampleAttachmentKey_DisplayImmediately`**. No control timebase. | Deterministic: no frame can be judged late and dropped. The wrapper is one small CF object per frame and never touches the buffer the sink receives. |
 | Blur opt-in | `BackgroundBlur.enabled` is **session-only** (excluded from `CodingKeys`, false at launch). Strength and quality persist. | The brief says "opt-in per session and off by default". |
-| Auto-switch vs overlay camera | Rotation and ⌃⌘0 cycling **skip** every camera that is an enabled overlay layer. 2.0–2.2: an explicit selection of the overlay camera **swapped** main and overlay. **2.3 (§22.3): an explicit selection of an overlay's camera *disables that layer*** (its settings survive; the row says why) — nothing is reassigned. | Skipping is deterministic and visible. With three layers a swap has no obvious target, and a silent reassignment would move a shot the user arranged by hand. |
+| Auto-switch vs overlay camera | Rotation and ⌃⌘0 cycling **skip** every camera that is an enabled overlay layer. 2.0–2.2: an explicit selection of the overlay camera **swapped** main and overlay. **2.3 (§22.3): an explicit selection of an overlay's camera *disables that layer*** (its settings survive; the row says why) — nothing is reassigned. **2.4 (§24.3): rotation and cycling run over sources, and a screen source takes part only once its rotation box is ticked.** | Skipping is deterministic and visible. With three layers a swap has no obvious target, and a silent reassignment would move a shot the user arranged by hand. A timer must never put a desktop on the air by default. |
 | Overlay session preset | 2.0–2.3: `.hd1280x720` when supported, else the session default. **2.4 (§23): the device's `activeFormat` is chosen per slot — the smallest 16:9 format at least the inset's size, preferring native 420v and keeping the 720p format's Center Stage / Portrait / Studio Light / Reactions support — and the frame rate is capped at 30; `.hd1280x720` remains the fallback for a camera with no such format.** | A 40 % inset is ≤ 512 px wide but must stay 16:9; `.vga640x480` would crop the field of view. Choosing a format explicitly keeps the aspect ratio and the features the preset gave while capturing four to nine times fewer pixels per overlay. |
 | Segmentation input | The **raw camera buffer** is submitted to Vision (orientation `.up`), one in flight, retained by the segmenter only until the request completes. | Avoids a per-frame 512×288 pre-render and a second pool. Vision downsamples internally. The mask is aligned by applying the same framing transform as the video. |
 | Mask temporal smoothing | The segmenter keeps the previous mask buffer; the processor blends `CIMix(previous, current, 0.5)` **inside the composite graph** when both masks have the same size. | Removes `.fast` flicker at zero extra renders and without a second `CIContext` on another queue. |
@@ -90,11 +98,11 @@ designs disagreed and what this document does.
 | Component | Today (1.8) | 2.0 |
 | --- | --- | --- |
 | `AppModel` | Main-thread source of truth; UI reads it, intents go through it | Same role. Gains effects/presets/overlay/BRB/preview/appearance/shortcut state. Intents split into `AppModel+Effects.swift` (Step 1) and `AppModel+Shortcuts.swift` (Step 3). |
-| `CaptureEngine` | One `AVCaptureSession`; renders 720p 420v on the delegate queue; `sink.send` | Pipeline coordinator: two `CameraFeed`s (main, overlay), `FrameProcessor`, `PersonSegmenter`, `PreviewRelay`, `FrameTicker`, `PipelineHealth`. Rewritten in place. **2.3: one main feed plus three overlay slot feeds (§22.6).** |
+| `CaptureEngine` | One `AVCaptureSession`; renders 720p 420v on the delegate queue; `sink.send` | Pipeline coordinator: two `CameraFeed`s (main, overlay), `FrameProcessor`, `PersonSegmenter`, `PreviewRelay`, `FrameTicker`, `PipelineHealth`. Rewritten in place. **2.3: one main feed plus three overlay slot feeds (§22.6). 2.4: four `SourceSlot`s, each a `CameraFeed` plus a `ScreenSourceFeed` (§24.6).** |
 | `VirtualCameraSink` | Lock-guarded enqueue, drop-on-full, stall detection | **Untouched.** |
 | `HotKeyManager` | Static tuple `bindings`, Carbon registration | Step 1: adds `.toggleBeRightBack` (⌃⌘B). Step 3: `static let bindings = ShortcutBindingsStore()`, re-registration on change, `unavailable` + `onUnavailableChange`, `suspend()/resume()`; `unregisterAll()` is gone — releasing the instance unregisters (deinit). |
 | `GameModeHotKeys` | Reads `HotKeyManager.bindings`; ⌃⌘-only match | Step 3: exact-modifier match against `bindings.current`; `isSuspended` pass-through while recording; held-key autorepeats are swallowed but not performed. Still opt-in, off by default. |
-| `CameraCatalog` | Selection, rotation membership | Gains `skipping:` parameters so cycling/rotation avoid the overlay camera. |
+| `CameraCatalog` | Selection, rotation membership | Gains `skipping:` parameters so cycling/rotation avoid the overlay camera. **2.4: `SourceCatalog` — cameras, displays and picked windows/apps in one list (§24.3).** |
 | `AutoSwitcher` | Timer | Gains `nextSwitchDate` for the countdown. |
 | `ExtensionStatusMonitor`, `SystemExtensionManager`, `SystemSettingsPane` | — | Unchanged. |
 | `Dialogs` | `runModal` alerts | Sheet-when-window-visible variants; `NSApp.activate()`. |
@@ -139,7 +147,12 @@ Three new `PBXGroup`s under `C0000002000000000000001 /* CamCycle */`, each with 
 | `FrameProcessor.swift` | The effects chain: one `CIContext`, reused filters, cached artwork, pooled output. |
 | `CameraFeed.swift` | One `AVCaptureSession` + `AVCaptureVideoDataOutput`; input swapping; pause; 2.4: the minimum source size and the format it implies. |
 | `CaptureFormat.swift` (2.4) | `CaptureFormatChooser`: the required source size for an inset and the cheapest device format that covers it (§23). |
+| `ScreenSource.swift` (2.4) | `SourceID`, `ScreenSource`, `Source`, `ScreenSourceStore` — identity and the persisted screen records (§24.2). |
+| `ScreenSourceFeed.swift` (2.4) | `ScreenRecordingAccess`, `ScreenTarget`, `ScreenStreamPlanner`, `ScreenSourceFeed` — one `SCStream` per slot (§24.4, §24.5). |
 | `CamCycle/AppModel+Effects.swift` | Effects/preset/overlay/BRB/preview intents. |
+| `CamCycle/AppModel+Screens.swift` (2.4) | Picker, permission, cursor and removal intents (§24.8). |
+| `CamCycle/ScreenSourcePicker.swift` (2.4) | `SCContentSharingPicker` observer (§24.9). |
+| *(renamed, 2.4)* `CamCycle/CameraCatalog.swift` → `SourceCatalog.swift` | The merged list (§24.3); same `PBXFileReference`. |
 | *(rewritten)* `CamCycle/CaptureEngine.swift` | Coordinator (§11). |
 
 **Step 2 — App shell** (`CamCycle/Window/` unless noted)
@@ -156,11 +169,11 @@ Three new `PBXGroup`s under `C0000002000000000000001 /* CamCycle */`, each with 
 | `MainWindowView.swift` | Sidebar + header + preview + pane layout; palette selection; banners. |
 | `SidebarView.swift` | Grouped sections, attention dots, status footer with Pause/BRB. |
 | `PreviewPanel.swift` | `PreviewLayerView` (`NSViewRepresentable`) + chrome: badges, fps, collapse, quick actions. |
-| `CamerasPane.swift` | Preview & Cameras: banners, camera list, and the `BeRightBackEditor` card. |
+| `CamerasPane.swift` | Preview & Cameras: banners, camera list, and the `BeRightBackEditor` card. **2.4: renamed `SourcesPane.swift` — rows over `Source`, unavailable rows, the picker row (§24.10).** |
 | `BeRightBackEditor.swift` | BRB card editor (toggle, solid/image, colour, title, subtitle, image chooser). Delivered in Step 2 because every model seam it needs already existed. |
 | `EffectsPane.swift` | Framing, colour, blur, name tag cards; *Reset effects* header action. Delivered in Step 2 for the same reason. |
 | `OverlayPane.swift` | Overlay camera, corner, size, radius, border. Delivered in Step 2. **Deleted in 2.3 (§22.14, UI step).** |
-| `CameraCard.swift` (2.3) | One camera's row on Preview & Cameras: role control, badges, reorder, the expanding framing/overlay controls, arrow-key nudging (§22.10). |
+| `CameraCard.swift` (2.3) | One camera's row on Preview & Cameras: role control, badges, reorder, the expanding framing/overlay controls, arrow-key nudging (§22.10). **2.4: renamed `SourceCard.swift`, one row per `Source` (§24.10); `CamerasPane.swift` likewise becomes `SourcesPane.swift`.** |
 | `PreviewInsets.swift` (2.3) | Transparent drag handles over the preview, one per drawn inset, in layer order (§22.9). |
 | `AutoSwitchPane.swift` | Rotation toggle, countdown, interval chips, membership list. |
 | `ShortcutsPane.swift` | Step 2: read-only table + Games card + in-app keys. Step 3: recorders, reset. |
@@ -212,7 +225,7 @@ File references continue from `A000001A000000000000001`, build files from `B0000
 | MainWindowView.swift | A000002F000000000000001 | B000002B000000000000001 | Window |
 | SidebarView.swift | A0000030000000000000001 | B000002C000000000000001 | Window |
 | PreviewPanel.swift | A0000031000000000000001 | B000002D000000000000001 | Window |
-| CamerasPane.swift | A0000032000000000000001 | B000002E000000000000001 | Window |
+| CamerasPane.swift (2.4: SourcesPane.swift) | A0000032000000000000001 | B000002E000000000000001 | Window |
 | AutoSwitchPane.swift | A0000033000000000000001 | B000002F000000000000001 | Window |
 | ShortcutsPane.swift | A0000034000000000000001 | B0000030000000000000001 | Window |
 | ExtensionStatusPane.swift | A0000035000000000000001 | B0000031000000000000001 | Window |
@@ -226,9 +239,15 @@ File references continue from `A000001A000000000000001`, build files from `B0000
 | BeRightBackEditor.swift | A000003D000000000000001 | B0000039000000000000001 | Window |
 | AppModel+Shortcuts.swift | A000003E000000000000001 | B000003A000000000000001 | CamCycle |
 | AppModel+Layers.swift (2.3) | A000003F000000000000001 | B000003B000000000000001 | CamCycle |
-| CameraCard.swift (2.3) | A0000040000000000000001 | B000003C000000000000001 | Window |
+| CameraCard.swift (2.3; 2.4: SourceCard.swift) | A0000040000000000000001 | B000003C000000000000001 | Window |
 | PreviewInsets.swift (2.3) | A0000041000000000000001 | B000003D000000000000001 | Window |
 | CaptureFormat.swift (2.4) | A0000042000000000000001 | B000003E000000000000001 | Pipeline |
+| ScreenSource.swift (2.4, §24) | A0000043000000000000001 | B000003F000000000000001 | Pipeline |
+| ScreenSourceFeed.swift (2.4, §24) | A0000044000000000000001 | B0000040000000000000001 | Pipeline |
+| AppModel+Screens.swift (2.4, §24) | A0000045000000000000001 | B0000041000000000000001 | CamCycle |
+| ScreenSourcePicker.swift (2.4, §24) | A0000046000000000000001 | B0000042000000000000001 | CamCycle |
+
+Renamed in 2.4 (§24.14), IDs kept: `A0000003000000000000001` `CameraCatalog.swift` → `SourceCatalog.swift` (Pipeline step); `A0000040000000000000001` `CameraCard.swift` → `SourceCard.swift` and `A0000032000000000000001` `CamerasPane.swift` → `SourcesPane.swift` (UI step). A rename edits the reference's `path` and the three comments that quote the file name (the reference, its `PBXBuildFile`, the group child); the Sources-phase entry's comment quotes the build file's and changes with it.
 
 Removed in 2.3 (§22.14, UI step): `A000003C000000000000001`/`B0000038000000000000001` (OverlayPane.swift) — the file reference, the build file, the `Window` group child and the Sources entry. The IDs are retired, not reused.
 
@@ -247,6 +266,7 @@ A `PBXFileReference` for a file inside a subgroup uses `path = <FileName>.swift;
 | **Processing queue** | `dev.arlint.CamCycle.frames` | `.userInitiated` | main feed delegate; `FrameProcessor` (CIContext, pools, filters, caches); `PreviewRelay.enqueue/flush`; `FrameTicker` handler; `PipelineHealth` writes; the `FrameProcessor.beRightBackImage` slot |
 | Overlay session queues (2.3: three) | `dev.arlint.CamCycle.session.overlay.0` … `.overlay.2` | default | one overlay `AVCaptureSession` per layer slot |
 | Overlay frame queue (shared by the three slots) | `dev.arlint.CamCycle.frames.overlay` | `.userInitiated` | overlay delegates; each does nothing but `overlaySlots[i].store(...)` |
+| Screen sample queues (2.4: four) | `dev.arlint.CamCycle.screen.main`, `dev.arlint.CamCycle.screen.overlay.0` … `.overlay.2` | `.userInitiated` | one `SCStream` sample callback each; does nothing but one `LatestValue.store` (§24.5). Stream control (`startCapture`/`stopCapture`/`updateConfiguration`) runs on main. |
 | Segmentation queue | `dev.arlint.CamCycle.segmentation` | `.userInitiated` | `VNImageRequestHandler.perform`, mask slot store |
 | Global utility | — | `.utility` | sink discovery/reconnect (unchanged); BRB image decode |
 
@@ -266,7 +286,7 @@ final class LatestValue<Value> {
     func update(_ body: (inout Value) -> Void)      // any thread
 }
 ```
-Slots in `CaptureEngine`: `settingsSlot: LatestValue<EffectSettings>`, `overlaySlots: [LatestValue<OverlayFrame?>]` (2.3: one per layer slot, three; 2.0–2.2 had a single `overlaySlot`); in `PersonSegmenter`: `maskSlot: LatestValue<MaskSample?>`; in `PreviewRelay`: `activeSlot: LatestValue<Bool>`.
+Slots in `CaptureEngine`: `settingsSlot: LatestValue<EffectSettings>`, `overlaySlots: [LatestValue<SourceFrame?>]` (2.3: one per layer slot, three; 2.0–2.2 had a single `overlaySlot`; 2.4 renames `OverlayFrame` to `SourceFrame`), `heldMain: LatestValue<SourceFrame?>` (2.4: a screen main source's latest frame, §24.6); in `PersonSegmenter`: `maskSlot: LatestValue<MaskSample?>`; in `PreviewRelay`: `activeSlot: LatestValue<Bool>`.
 
 ---
 
@@ -286,9 +306,13 @@ main camera ─AVCaptureVideoDataOutput─► processing queue (dev.arlint.CamCy
                                           │    ├─ CMSampleBufferCreateReadyWithImageBuffer → sink.send      (unchanged path)
                                           │    ├─ relay.enqueue(buffer, hostTime, formatDescription)        (skipped when inactive)
                                           │    └─ health.recordFrame(renderNanoseconds)
-overlay camera i (0…2) ─► overlay frame queue ─► overlaySlots[i].store(OverlayFrame(buffer, hostTime))   (latest wins, per layer; 2.3)
+overlay camera i (0…2) ─► overlay frame queue ─► overlaySlots[i].store(SourceFrame(buffer, id, hostTime, isHeld: false))   (latest wins, per layer; 2.3)
+overlay screen i (0…2) ─► screen queue i ─► overlaySlots[i].store(SourceFrame(…, isHeld: true))   (2.4: only on change; a held frame never goes stale)
+main screen ─► screen queue main ─► heldMain.store(SourceFrame(…, isHeld: true))                  (2.4)
 segmentation queue ─► Vision → maskSlot.store(MaskSample(current, previous, capturedAt, size))
-BRB on: FrameTicker (30 fps, processing queue) ─► emit(processor.beRightBackFrame(settings.beRightBack), now)
+FrameTicker (30 fps, processing queue; runs while BRB is on or the main source is a screen, §24.6)
+   ├─ BRB on:            emit(processor.beRightBackFrame(settings.beRightBack), now)
+   └─ main is a screen:  renderAndEmit(heldMain.peek().buffer)   — the same render as a camera frame, clocked by us
 ```
 
 One hop between camera and sink, as today. Frames are never queued between stages; every stage is synchronous on the processing queue or a latest-wins slot.
@@ -330,7 +354,7 @@ private func emit(_ buffer: CVPixelBuffer, at hostTime: CMTime) {
 }
 ```
 
-The ticker handler: `guard settingsSlot.peek().beRightBack.active, sink.state == .connected || relay.isActive`, then `emit(processor.beRightBackFrame(settings.beRightBack), at: now)` and `health.recordFrame(timings: FrameTimings(), …)` (all zero: the card renders nothing).
+The ticker handler: `guard settingsSlot.peek().beRightBack.active, sink.state == .connected || relay.isActive`, then `emit(processor.beRightBackFrame(settings.beRightBack), at: now)` and `health.recordFrame(timings: FrameTimings(), …)` (all zero: the card renders nothing). **2.4 (§24.6):** `handleMainFrame` takes a `SourceFrame` and additionally guards `frame.sourceID == mainSourceID`; the render-and-emit half is `renderAndEmit(_:captureWait:settings:)`, and the ticker (`emitClockedFrame`) calls it with the held screen frame when the main source is a screen and BRB is off.
 
 ### 5.3 Back-pressure
 
@@ -504,17 +528,20 @@ Transient fields (`blur.enabled`, `blur.reducedTo`, `beRightBack.active`) are ex
 
 | Key | Type | Status |
 | --- | --- | --- |
-| `SelectedCameraUniqueID`, `ExcludedFromRotation`, `AutoSwitchInterval`, `AutoSwitchEnabled`, `ShortcutsWorkInGames` | as today | unchanged |
+| `SelectedCameraUniqueID`, `ExcludedFromRotation`, `AutoSwitchInterval`, `AutoSwitchEnabled`, `ShortcutsWorkInGames` | as today | unchanged; 2.4: the selection holds a `SourceID.rawValue` (a bare camera ID or `screen:…`), the exclusions stay cameras-only (§24.11) |
 | `MirrorOutgoingImage` | Bool | **read-only** seed for cameras without a preset |
-| `GlobalEffectSettings` | JSON `EffectSettings` (without `camera` and transients) | new |
-| `CameraPresets` | JSON `[String: CameraPreset]` keyed by `AVCaptureDevice.uniqueID` | new |
+| `GlobalEffectSettings` | JSON `EffectSettings` (without `camera` and transients) | new; 2.4: `layers[].cameraUniqueID` holds a `SourceID.rawValue` under the unchanged key (§24.2) |
+| `CameraPresets` | JSON `[String: CameraPreset]` keyed by `AVCaptureDevice.uniqueID` | new; 2.4: keyed by `SourceID.rawValue`, so cameras keep their keys and screens gain entries |
+| `ScreenSources` | JSON `[ScreenSource]` | new in 2.4 (§24.2): picked windows/apps, and displays only while their cursor setting is off |
+| `ScreenSourcesInRotation` | `[String]` | new in 2.4: the screens that take part in Auto-Switch and ⌃⌘0 (inclusion, not exclusion — §24.1) |
+| `ScreenRecordingRequested` | Bool | new in 2.4: whether the Screen Recording prompt has been raised, since CoreGraphics cannot say (§24.4) |
 | `BeRightBackImageBookmark` | `Data` | new |
 | `ShortcutBindings` | JSON `ShortcutBindings` | new (Step 3) |
 | `StartHidden` | Bool, default false | new |
 | `AppearanceFollowsSystem` | Bool, default false (dark) | new |
 | `PreviewCollapsed` | Bool, default false | new |
 | `LastSection` | Int (`AppSection.rawValue`) | new; 2.3 renumbers the sections (§22.10), so a value saved by 2.2 may open a neighbouring pane once |
-| `ExpandedCameraID` | String? (`AVCaptureDevice.uniqueID`) | new in 2.3: which layer card is open |
+| `ExpandedCameraID` | String? (`AVCaptureDevice.uniqueID`) | new in 2.3: which layer card is open; 2.4: a `SourceID.rawValue`, key unchanged |
 | window frame autosave `CamCycleMainWindow` | AppKit | new name; the old `CamCycleSettings` frame is 520 pt wide and would violate the new minimum |
 
 ### 6.3 `EffectSettingsStore`
@@ -602,6 +629,8 @@ The same `framing` transform, with the same `output`, is applied to the segmenta
 
 ```swift
 struct OverlayFrame { let buffer: CVPixelBuffer; let hostTime: CMTime }
+// 2.3 added `cameraUniqueID`; 2.4 renames the type `SourceFrame { buffer, sourceID: SourceID, hostTime, isHeld }` (§24.6) —
+// a held (screen) frame is drawn regardless of age.
 struct MaskSample { let current: CVPixelBuffer; let previous: CVPixelBuffer?; let capturedAt: CMTime; let size: CGSize }
 struct FrameInput { let source: CVPixelBuffer; let overlays: [OverlayFrame?]; let mask: MaskSample?; let now: CMTime }
 // 2.3: `overlays` is indexed by layer slot (count `OverlayLayer.maximumCount`); 2.0–2.2 had `let overlay: OverlayFrame?`.
@@ -739,7 +768,7 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     func stop()
 }
 ```
-Behaviour is today's `CaptureEngine.use/setPaused/updateRunState` verbatim (420v requested, `alwaysDiscardsLateVideoFrames`, `beginConfiguration/commit`, `shouldRun = input != nil && !paused`). 2.0–2.3: the overlay feed additionally set `sessionPreset = .hd1280x720` when `canSetSessionPreset` said so.
+Behaviour is today's `CaptureEngine.use/setPaused/updateRunState` verbatim (420v requested, `alwaysDiscardsLateVideoFrames`, `beginConfiguration/commit`, `shouldRun = input != nil && !paused`). 2.0–2.3: the overlay feed additionally set `sessionPreset = .hd1280x720` when `canSetSessionPreset` said so. **`CameraFeed` is not modified by the 2.4 sources work**: §24.6 wraps it in a `SourceSlot` beside a `ScreenSourceFeed` (§24.5).
 
 **2.4 — format selection.** A feed that has been given a minimum size (`setMinimumDimensions`, session queue, ignored when unchanged) runs `applyFormat(to:)` whenever a device is attached, whenever the minimum changes while one is attached, and before every `startRunning` (a no-op when nothing would change, so a resume costs nothing; it exists so a format the session may reset while stopped is put back before frames flow). `applyFormat` asks `CaptureFormatChooser.format(for:minimum:frameRate:)`; with a result it locks the device, sets `activeFormat` only if the active one differs (`CMFormatDescriptionEqual`), then `activeVideoMinFrameDuration = 1/30` when the format has a range containing 30 fps — after the format, because a format change resets the durations — and logs `overlay 2: Logitech C920 at 640×360 for a 320×180 inset` at info level. The session preset is left alone: `.inputPriority` does not exist on macOS, and a format set on the device outranks the preset there. Without a minimum, or when the chooser returns nil, the preset path runs exactly as before (guarded by `sessionPreset != preset` so it is not re-applied on every start). The main feed never receives a minimum and is unchanged.
 
@@ -753,9 +782,11 @@ final class CaptureEngine {                                   // main-thread API
     init(sink: VirtualCameraSink)
     var previewLayer: AVSampleBufferDisplayLayer { relay.layer }
     func requestAccess(_ completion: @escaping (Bool) -> Void) // unchanged
-    func use(_ device: AVCaptureDevice?)                      // main feed
-    func useOverlay(_ device: AVCaptureDevice?, at slot: Int) // 2.3: layer slot 0…2; nil releases that camera and clears overlaySlots[slot]. 2.0–2.2: `useOverlay(_:)`
-    func setPaused(_ paused: Bool)                            // every feed: main and all three overlay slots
+    func use(_ device: AVCaptureDevice?)                      // main feed. 2.4 (§24.6): `use(_ target: FeedTarget?)` — a camera or a ScreenTarget
+    func useOverlay(_ device: AVCaptureDevice?, at slot: Int) // 2.3: layer slot 0…2; nil releases that camera and clears overlaySlots[slot]. 2.0–2.2: `useOverlay(_:)`. 2.4: `useOverlay(_ target: FeedTarget?, at:)`
+    func setShowsCursor(_ shows: Bool, at slot: FeedSlot)     // 2.4 (§24.6)
+    var onScreenFeedStateChange: ((FeedSlot, ScreenSourceFeed.State) -> Void)?   // 2.4, main thread
+    func setPaused(_ paused: Bool)                            // every feed: main and all three overlay slots (2.4: both feeds of every slot, and the held main slot is cleared)
     func apply(_ settings: EffectSettings)                    // 2.3: layers carry their own rotation/mirror, so the `overlayCameraPreset:` parameter is gone
     func setBeRightBackImage(_ image: CGImage?)
     func setPreviewActive(_ active: Bool)
@@ -766,7 +797,7 @@ final class CaptureEngine {                                   // main-thread API
 
 `apply` stores into `settingsSlot` immediately; **2.4:** then, still on the caller's thread, gives each enabled layer's slot feed its minimum source size — `CaptureFormatChooser.requiredDimensions(insetSize: FrameGeometry.insetRect(layer:safeArea:output:).size, rotation: layer.rotation)` — so the slot's camera runs the cheapest format that covers the inset (the feed ignores a size it already has, and the chosen format changes only at a handful of size thresholds, so a size-slider drag reconfigures a camera at most a few times); then on the processing queue: ~~sets `processor.overlayCameraPreset`~~ (2.0–2.2 only); compares old/new `beRightBack.active` to start/stop the `FrameTicker` (and `relay.flush()` on either transition so the last live frame is not left looking live; BRB start also calls `segmenter.clear()`); compares `blur.enabled`/`activeQuality` to call `segmenter.clear()`/`setQuality`. `setPaused(_:)` sets a processing-queue `isPaused` flag that `handleMainFrame` checks first, and on pause also dispatches `relay.flush()` and a `store(nil)` into every overlay slot there (2.3: all three; 2.0–2.2: the one `overlaySlot`), so a frame already in flight when the session stops can neither race the flush nor land in the preview after it. `use(_:)` on the main feed dispatches `segmenter.clear()`. `useOverlay(_:at:)` clears that slot synchronously (the slot is a lock, not queue-confined) before switching that slot's feed.
 
-Overlay run state: slot `i`'s feed runs only when `i < layers.count && layers[i].enabled && layers[i]'s device is connected && !paused` (§22.6). BRB does **not** stop any feed (instant resume). Disabling or removing a layer, reordering it into another slot, pausing, or the device disappearing releases that slot's camera (indicator off).
+Overlay run state: slot `i`'s feed runs only when `i < layers.count && layers[i].enabled && layers[i]'s device is connected && !paused` (§22.6). BRB does **not** stop any feed (instant resume). Disabling or removing a layer, reordering it into another slot, pausing, or the device disappearing releases that slot's camera (indicator off). 2.4: the same sentence holds for a screen source with "device is connected" read as "the catalog can build a `ScreenTarget` for it" — listed, available, and Screen Recording granted (§24.8) — and "released" meaning the `SCStream` is stopped and dropped.
 
 Selection rules (in `AppModel`, because they are about selection, not capture). **The 2.0–2.2 rules below are superseded by §22.3 in 2.3**; kept for the record:
 
@@ -774,6 +805,7 @@ Selection rules (in `AppModel`, because they are about selection, not capture). 
 - ~~On `catalog.onSelectionChange(new)`: if `new.uniqueID == effects.overlay.cameraUniqueID`, set `overlay.cameraUniqueID = previousMainCameraID` (swap)…~~ 2.3: the layer whose camera became main is **disabled**, never reassigned.
 - `CameraCatalog.selectNext(skipping: Set<String>)` and `selectNextInRotation(skipping:)` receive the set of every *enabled* layer's camera ID (`overlaySkipSet`), so ⌃⌘0 and Auto-Switch never land on an overlay. Unchanged mechanism.
 - If a layer's device disconnects, its `ResolvedLayer.device` becomes nil, the inset disappears and the Cameras card shows a *not connected* row for that layer with **Remove**; `cameraUniqueID` is kept and the slot re-attaches when the device returns.
+- 2.4 (§24.3): selection, cycling, rotation and the disconnect fallback run over `Source`s; a screen source joins cycling and rotation only when ticked, and the fallback never lands on one.
 
 ---
 
@@ -816,7 +848,9 @@ New published state. The ones written by the intents in `AppModel+Effects.swift`
 @Published var effects: EffectSettings                    // composed: presets[selected] + global + session flags
 @Published var isMirrored: Bool                           // = effects.camera.isMirrored (kept for the menu)
 @Published var isBeRightBack: Bool                        // = effects.beRightBack.active
-@Published var layers: [ResolvedLayer]                    // 2.3: effects.layers with each camera resolved (§22.8). 2.0–2.2: `overlayCamera: AVCaptureDevice?`
+@Published var layers: [ResolvedLayer]                    // 2.3: effects.layers with each camera resolved (§22.8). 2.0–2.2: `overlayCamera: AVCaptureDevice?`. 2.4: `ResolvedLayer.source: Source?` (§24.8)
+// 2.4 (§24.8): `cameras`/`selectedCamera` become `sources: [Source]`/`selectedSource: Source?`; plus `screensInRotation`,
+// `screenRecordingAccess`, `screenFeedStates: [FeedSlot: ScreenSourceFeed.State]`, `sourcePickerError`.
 @Published var beRightBackImage: CGImage?
 @Published var beRightBackImageUnavailable: Bool
 @Published var pipelineStats: PipelineStats
@@ -901,13 +935,13 @@ The local ⌘,/⌘W monitor is deleted: the real menu carries both.
 | CamCycle | About CamCycle, Preferences… ⌘, (→ Preferences pane), Hide ⌘H, Hide Others ⌥⌘H, Show All, Quit CamCycle ⌘Q |
 | File | Close ⌘W (`performClose:`) |
 | Edit | Undo, Redo, Cut, Copy, Paste, Select All — standard first-responder selectors so hosted text fields work |
-| Camera | Pause/Resume Sharing, Be Right Back, Cycle to Next Camera, Auto-Switch, Mirror Image, Reset Effects, separator, cameras 1–9 (checkmark) — key equivalents from the shortcut table |
+| Camera (2.4: titled **Source**, §24.10) | Pause/Resume Sharing, Be Right Back, Cycle to Next Camera (2.4: "… Next Source"), Auto-Switch, Mirror Image, Reset Effects, separator, cameras 1–9 (checkmark; 2.4: every source, with its glyph) — key equivalents from the shortcut table |
 | View | the six sections ⌘1–⌘6, Toggle Preview |
 | Window | Minimize ⌘M, Zoom, Open CamCycle, Bring All to Front |
 
 Global hot keys and menu key equivalents share combos on purpose: Carbon (or the tap) consumes the keystroke first, so there is no double fire; if a global registration fails the menu item still works while CamCycle is frontmost.
 
-`MainMenu` itself needed no Step 3 change: the Camera menu's items are produced by `StatusMenuBuilder.cameraMenuItems()` on open, and every other key equivalent in the main menu is a fixed in-app key. `StatusMenuBuilder.action(_:_:shortcut:)` takes a `ShortcutAction` and asks `model.menuKeyEquivalent(for:)`; the fixed `⌘,` and `⌘Q` use the `key:modifiers:` overload.
+`MainMenu` itself needed no Step 3 change: the Camera menu's items are produced by `StatusMenuBuilder.cameraMenuItems()` on open (2.4: the menu is titled *Source* and the method is `sourceMenuItems()`, §24.14), and every other key equivalent in the main menu is a fixed in-app key. `StatusMenuBuilder.action(_:_:shortcut:)` takes a `ShortcutAction` and asks `model.menuKeyEquivalent(for:)`; the fixed `⌘,` and `⌘Q` use the `key:modifiers:` overload.
 
 ### 14.5 Status item and Dock menu (`StatusMenuBuilder`)
 
@@ -916,10 +950,10 @@ struct StatusMenuBuilder {
     init(model: AppModel, target: AppDelegate)
     func statusMenu() -> NSMenu
     func dockMenu() -> NSMenu
-    func cameraMenuItems() -> [NSMenuItem]
+    func cameraMenuItems() -> [NSMenuItem]      // 2.4: sourceMenuItems()
 }
 ```
-The status menu reproduces today's items and order, plus **Open CamCycle** directly under the headline, **Be Right Back** (checkmark, ⌃⌘B) directly under Pause, and (2.1) a **Safe Area: …** submenu under Mirror Image with Widescreen / 4:3 / Square (checkmark on the current one; `AppDelegate.setSafeArea(_:)` reads the `SafeArea` raw value from `representedObject`). The Auto-Switch "shortcut beside whichever item the toggle would perform" logic is preserved. Key equivalents come from the static labels in Step 2 and from `KeyComboFormatter` in Step 3.
+2.4 (§24.10): the "Cameras" header, "No cameras found", "Cycle to Next Camera" and the Auto-Switch submenu's "Cameras in Rotation" say *source(s)*, and the list covers every `Source` with its glyph as the item image. Otherwise the status menu reproduces today's items and order, plus **Open CamCycle** directly under the headline, **Be Right Back** (checkmark, ⌃⌘B) directly under Pause, and (2.1) a **Safe Area: …** submenu under Mirror Image with Widescreen / 4:3 / Square (checkmark on the current one; `AppDelegate.setSafeArea(_:)` reads the `SafeArea` raw value from `representedObject`). The Auto-Switch "shortcut beside whichever item the toggle would perform" logic is preserved. Key equivalents come from the static labels in Step 2 and from `KeyComboFormatter` in Step 3.
 
 ### 14.6 `Dialogs`
 
@@ -988,7 +1022,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
 | Group | Section | Symbol | ⌘ (2.3) | Raw value (2.3) | ⌘ / raw value (2.0–2.2) |
 | --- | --- | --- | --- | --- | --- |
-| OUTPUT | Preview & Cameras (default) | `video.fill` | ⌘1 | 1 | ⌘1 / 1 |
+| OUTPUT | Preview & Cameras (default; 2.4: **Preview & Sources**, §24.10) | `video.fill` | ⌘1 | 1 | ⌘1 / 1 |
 | | Effects | `wand.and.stars` | ⌘2 | 2 | ⌘2 / 2 |
 | | ~~Overlay~~ (retired in 2.3) | `pip` | — | — | ⌘3 / 3 |
 | AUTOMATION | Auto-Switch | `arrow.triangle.2.circlepath` | ⌘3 | 3 | ⌘4 / 4 |
@@ -1018,12 +1052,13 @@ Content column: header (pane title in `Typography.title`, one-line subtitle in `
 | Overlay layer disabled because its camera is now the main camera (2.3) | preview chip "Overlay N off"; the camera's row explains | choose *Overlay* on that row once another camera is main |
 | Shortcut conflict / not registrable | inline text under the recorder; amber sidebar dot | "In use by another app" |
 | Auto-Switch running | footer "Next switch in 12 s"; pane countdown | — |
+| Screen Recording not granted / picked window not found / display disconnected / stream stopped (2.4) | that source's row (§24.10 table) | *Open Privacy Settings…*, *Choose again…*, *Remove*; the *Screen Recording* card on Extension & Status |
 
 No modal alerts for state; alerts remain only for the Remove-extension confirmation and the Accessibility explanation, as sheets.
 
 ### 15.6 Panes
 
-**Preview & Cameras** (default) — **2.0–2.2 (superseded by §22.10):** Card *Cameras*: one row per camera: accent selection dot, type glyph (built-in / external / Continuity / Desk View), name, tags `main` / `overlay`, a "sliders" glyph when `!preset.isDefault` (tooltip "Custom zoom, rotation or mirror"), "In rotation" checkbox, `KbdChip` with the shortcut. Click or Return selects; selecting while paused resumes (existing semantics). Empty states: *No cameras found* with a Continuity Camera hint; access-denied banner. Card *Be Right Back* (`BeRightBackEditor`, Step 3): toggle "Show the Be Right Back card" (⌃⌘B); segmented Solid colour / Image; `ColorPicker`, Title, Subtitle; image: 96 pt thumbnail, **Choose Image…**, **Remove**; footnote "Your camera stays on so coming back is instant. To turn the camera light off, use Pause." In Step 2 the card holds only the toggle and footnote. **2.3:** the rows become layer cards with a role control and an expanding controls area (§22.10); the BRB editor moves to the Effects pane.
+**Preview & Cameras** (default) — **2.0–2.2 (superseded by §22.10):** Card *Cameras*: one row per camera: accent selection dot, type glyph (built-in / external / Continuity / Desk View), name, tags `main` / `overlay`, a "sliders" glyph when `!preset.isDefault` (tooltip "Custom zoom, rotation or mirror"), "In rotation" checkbox, `KbdChip` with the shortcut. Click or Return selects; selecting while paused resumes (existing semantics). Empty states: *No cameras found* with a Continuity Camera hint; access-denied banner. Card *Be Right Back* (`BeRightBackEditor`, Step 3): toggle "Show the Be Right Back card" (⌃⌘B); segmented Solid colour / Image; `ColorPicker`, Title, Subtitle; image: 96 pt thumbnail, **Choose Image…**, **Remove**; footnote "Your camera stays on so coming back is instant. To turn the camera light off, use Pause." In Step 2 the card holds only the toggle and footnote. **2.3:** the rows become layer cards with a role control and an expanding controls area (§22.10); the BRB editor moves to the Effects pane. **2.4:** the pane is *Preview & Sources*, the card *Sources*; displays and picked windows/apps are rows like cameras with *Show cursor* in the expanded controls, unavailable sources get the not-connected treatment with *Choose again…*/*Remove*, and a *Choose a window or app…* row closes the list (§24.10).
 
 **Effects** (header action *Reset effects*) — Card *Framing* (2.1, first): Safe area segmented Widescreen / 4:3 / Square with a per-choice note naming Slack (square) and Meet/Zoom tiles (4:3); *Show guide in preview* toggle; *Keep the whole picture inside the safe area* toggle; *Sides* Blurred / Black shown only while fit is active; the two toggles are disabled at Widescreen; own *Reset* (the safe area is configuration, like the overlay layout, and is not touched by *Reset effects*). The Name tag card's Position row and each layer card's Position row carry a one-line note that positions are relative to the safe area when one is set. ~~Card *Framing — saved for {camera}*: Zoom 1.0–4.0× with value, Pan H / Pan V (enabled per axis by `panTravel`, hint "Zoom in to pan" otherwise), Rotation segmented 0/90/180/270, Fit/Fill segmented when sideways, Mirror, *Reset this camera*.~~ **2.3: these controls live in the main camera's expanded card on Preview & Cameras (§22.10).** Card *Colour*: Brightness, Contrast, Saturation, Warmth, Sharpness `ValueSlider`s with numeric values and a per-row reset glyph on hover. Card *Background blur*: toggle, Strength, Quality segmented Fast/Balanced/Accurate with a one-line cost note, segmentation ms readout, reduced/stalled hints, privacy line "Runs on-device with Vision. Nothing leaves your Mac." Card *Name tag*: toggle, Title, Subtitle, Position 3×2 grid picker, Style Pill/Bar. **2.3: Card *Be Right Back* (`BeRightBackEditor`, unchanged) closes the pane.**
 
@@ -1033,7 +1068,7 @@ No modal alerts for state; alerts remain only for the Remove-extension confirmat
 
 **Shortcuts** (header action *Restore defaults*) — Card *Global shortcuts*: rows for Camera 1…9, Cycle, Auto-Switch, Pause, Be Right Back — action, description, `ShortcutRecorder` (Step 3; `KbdChip` read-only in Step 2), reset glyph when non-default, inline validation text, "In use by another app" state. Card *Games*: "Shortcuts work in games" toggle, Accessibility status and button, the existing explanation text from `Dialogs`. Card *In the app*: ⌘, Preferences · ⌘1–⌘6 sections (2.3; ⌘1–⌘7 before) · ⌘W close.
 
-**Extension & Status** — Card *Camera extension*: coloured status bar, `statusHeadline`, `extensionDescription`, failure line, primary button (Install / Update to 1.7 / Reinstall), *Remove…*, *Open Camera Extensions Settings…*, three-step checklist (1 Install · 2 Approve in System Settings · 3 Pick "CamCycle" in your app — step 3 checked when `sinkState == .connected`). Card *Virtual camera*: `feedDescription`, installed vs bundled versions, **Reconnect**. Card *Camera access*: state + *Open Privacy Settings…*. Card *Diagnostics*: fps, render ms, segmentation ms, dropped; **Copy diagnostic summary** (versions, extension status, sink state, selected/overlay cameras, effects on/off → pasteboard).
+**Extension & Status** — Card *Camera extension*: coloured status bar, `statusHeadline`, `extensionDescription`, failure line, primary button (Install / Update to 1.7 / Reinstall), *Remove…*, *Open Camera Extensions Settings…*, three-step checklist (1 Install · 2 Approve in System Settings · 3 Pick "CamCycle" in your app — step 3 checked when `sinkState == .connected`). Card *Virtual camera*: `feedDescription`, installed vs bundled versions, **Reconnect**. Card *Camera access*: state + *Open Privacy Settings…*. **2.4: Card *Screen Recording*** (§24.10): state pill, *Allow…* while not yet requested, *Open Privacy Settings…* while not granted, the relaunch note when a feed reports it; nothing existing is renamed. Card *Diagnostics*: fps, render ms, segmentation ms, dropped; **Copy diagnostic summary** (versions, extension status, sink state, selected/overlay cameras — 2.4: sources with their kind, and the Screen Recording state — effects on/off → pasteboard).
 
 **Preferences** — *Appearance*: Follow system appearance. *Startup*: Open at Login; Start hidden ("CamCycle stays in the Dock and menu bar; the window opens when you click the Dock icon."). *Effects*: Reset effects. *About*: app version (build) from the bundle, bundled extension 1.7, licence.
 
@@ -1056,7 +1091,7 @@ struct KeyCombo: Codable, Hashable { var keyCode: UInt32; var modifiers: Modifie
 
 enum ShortcutAction: Hashable, Codable, CaseIterable {             // encoded as "camera.1"…"camera.9", "cycle", "autoSwitch", "pause", "brb"
     case selectCamera(Int), cycleNext, toggleAutoSwitch, togglePause, toggleBeRightBack
-    var title: String; var detail: String
+    var title: String; var detail: String                           // 2.4 (§24.10): "Source n" / "Switch to source n in the list order"; identifiers and cases unchanged
 }
 struct ShortcutBindings: Codable, Equatable {
     private(set) var combos: [ShortcutAction: KeyCombo]
@@ -1113,7 +1148,7 @@ Run as `swift Scripts/make-icon.swift` from the repo root (paths resolved from `
 
 ## 18. Versioning and README
 
-- `MARKETING_VERSION = 2.3` and `CURRENT_PROJECT_VERSION = 4` in `F1000001000000000000001` and `F1000002000000000000001` (project level) — 2.0 in the original 2.0 release, 2.1 for the safe area, 2.2 for the aperture icon, 2.3 for layers (§22.12). The extension's `F1000005…`/`F1000006…` keep `MARKETING_VERSION = 1.7`, `CURRENT_PROJECT_VERSION = 2` — the safe area and the layers live entirely on the app side of the sink.
+- `MARKETING_VERSION = 2.4` and `CURRENT_PROJECT_VERSION = 5` in `F1000001000000000000001` and `F1000002000000000000001` (project level) — 2.0 in the original 2.0 release, 2.1 for the safe area, 2.2 for the aperture icon, 2.3 for layers (§22.12), 2.4 for the frame-rate work and screen sources (§24.12; set in the §24.14 UI step). The extension's `F1000005…`/`F1000006…` keep `MARKETING_VERSION = 1.7`, `CURRENT_PROJECT_VERSION = 2` — the safe area, the layers and the screen feeds live entirely on the app side of the sink.
 - README rewrite (Step 3): user-facing sections for 2.0 — what CamCycle is now (Dock app + menu bar), window tour, live preview, effects (framing per camera, colour, blur, name tag), overlay camera, Be Right Back vs Pause, custom shortcuts (defaults table + how to re-record), Start hidden and appearance, privacy (still no network code; Vision on-device). Technical sections updated: pipeline diagram gains `FrameProcessor`, the overlay feed and the preview relay; persistence keys; the layout table; the versioning example becomes "2.0 changed only the app, so the extension stayed at 1.7"; a "Testing 2.0" section carries the manual acceptance plan from §19.5. Install steps, NV12, sink guarding, building/signing, reconnect and debugging sections stay accurate as written.
 
 ---
@@ -1149,7 +1184,7 @@ Step 1 findings (Apple silicon, Xcode 26.5 SDK, one `VNImageRequestHandler` per 
 
 - `grep -rnE "URLSession|import Network|NWConnection|CFNetwork" CamCycle Shared` → empty.
 - `git diff --stat -- CamCycleExtension Shared` → empty.
-- `grep -n MARKETING_VERSION CamCycle.xcodeproj/project.pbxproj` → `2.3` twice (project; 2.1/2.2 in the earlier releases), `1.7` twice (extension).
+- `grep -n MARKETING_VERSION CamCycle.xcodeproj/project.pbxproj` → `2.4` twice after the §24.14 UI step (2.3 before it; 2.1/2.2 in the earlier releases), `1.7` twice (extension).
 - `plutil -extract LSUIElement raw CamCycle/Info.plist` fails (key absent).
 - PBX IDs unique: `grep -oE '^\s+[A-G][0-9A-F]{22}' CamCycle.xcodeproj/project.pbxproj | sort | uniq -d` → empty. Every new `.swift` appears exactly once in `PBXFileReference`, once in `PBXBuildFile`, once in a group, once in `E0000001000000000000001`.
 - Legacy UserDefaults keys still present by name (grep each of the six).
@@ -1286,7 +1321,7 @@ struct OverlayLayer: Equatable, Codable, Sendable {
     static let sizeRange: ClosedRange<Double> = 0.15...0.40
     static let cornerRadiusRange: ClosedRange<Double> = 0...24
 
-    var cameraUniqueID: String                    // required; a layer is a camera's role
+    var cameraUniqueID: String                    // required; a layer is a camera's role. 2.4: `sourceID: SourceID`, encoded under this same key (§24.2)
     var enabled = true                            // false only when its camera is (or was) the main camera (§22.3)
     var placement: LayerPlacement = .corner(.bottomTrailing)
     var sizeFraction: Double = 0.25               // inset width as a fraction of the safe rectangle's width; always 16:9
@@ -1360,7 +1395,7 @@ Transient fields: `migratedLegacyOverlay` only — outside `CodingKeys`, never e
 
 ### 22.3 Roles and their enforcement
 
-A camera holds **one role**: main, one overlay layer, or none.
+A camera holds **one role**: main, one overlay layer, or none. (2.4: read "source" for "camera" throughout this section — `SourceRole`, `Source`-typed signatures, `SourceID` sets; the rules are unchanged, §24.8.)
 
 ```swift
 enum CameraRole: Equatable {
@@ -1496,12 +1531,12 @@ Published (in `AppModel.swift`, internal setter like the other effects state):
 struct ResolvedLayer: Identifiable, Equatable {
     let index: Int
     let layer: OverlayLayer
-    let device: AVCaptureDevice?
-    var id: String { layer.cameraUniqueID }
+    let device: AVCaptureDevice?                  // 2.4: `source: Source?` — nil when not listed, `!isAvailable` for a picked window/app not found (§24.8)
+    var id: String { layer.cameraUniqueID }       // 2.4: layer.sourceID.rawValue
     // == compares index, layer and device?.uniqueID
 }
 @Published var layers: [ResolvedLayer] = []       // replaces overlayCamera
-var overlayFeedDeviceIDs: [String?]               // 3; the device each slot was last given (replaces overlayFeedDeviceID)
+var overlayFeedDeviceIDs: [String?]               // 3; the device each slot was last given (replaces overlayFeedDeviceID). 2.4: `overlayFeedIdentities` (FeedTarget.identity)
 ```
 
 Intents — `CamCycle/AppModel+Layers.swift` (new, Pipeline step):
@@ -1625,7 +1660,7 @@ Stale cursor inputs: SwiftUI delivers neither `onHover(false)` nor a `DragGestur
 
 - **Header** (always): disclosure chevron (`chevron.right`, rotated 90° when open, hidden when the row cannot expand), type glyph, name, then badges — `main` (accent) for the main camera, a small square number badge `1`/`2`/`3` (accent when enabled, muted with "off" when disabled) for a camera with a layer, the existing "sliders" glyph when `presets[id] != nil` — `Spacer`, **role control** (three `ChoiceChip`s *Main* / *Overlay* / *Off*, each `.disabled(reason != nil)` and `.help(reason ?? "")`, `accessibilityLabel("Role")`), for overlay rows two `IconButton`s ↑ `chevron.up` "Send backward" / ↓ `chevron.down` "Bring forward" (`moveLayer(from: i, to: i∓1)`, disabled at the ends), the **In rotation** checkbox (kept, unchanged binding), the `KbdChip`. The header is a `Button` (`.buttonStyle(.plain)`, `.focusable()`) whose action toggles `windowState.expandedCameraID` between this camera's ID and nil; Return does the same. The role, reorder and rotation controls sit outside that button so a click on them does not toggle expansion. A row in role *Off* is not expandable (nothing to frame yet) and shows no chevron.
 - **Disabled-layer note** under the header of the main camera's row when it has a disabled layer: "Overlay N is off while this is the main camera." and under an *Off* row whose camera has a disabled layer: "Overlay N is off — choose Overlay to turn it back on." Both carry a **Remove overlay N** button (`removeLayer(at:)`): the main row's *Off* chip is disabled, so without it a slot parked by the main-camera conflict could only be freed by making yet another camera main first. The note, the muted badge and the accessibility suffix are all derived from `layerIndex` + `layer.enabled`, not from `role(of:)`, which reports `.main` for the main camera even while it still owns a layer.
-- **Expanded area** — `if windowState.expandedCameraID == device.uniqueID`, inside `.animation(Theme.motion(reduce:), value: expandedCameraID)` with `.transition(.opacity)`; one row open at a time because the state is a single ID; persisted as `ExpandedCameraID` (`WindowState`, `@Published var expandedCameraID: String?`).
+- **Expanded area** — `if windowState.expandedCameraID == device.uniqueID`, inside `.animation(Theme.motion(reduce:), value: expandedCameraID)` with `.transition(.opacity)`; one row open at a time because the state is a single ID; persisted as `ExpandedCameraID` (`WindowState`, `@Published var expandedCameraID: String?`; 2.4: `expandedSourceID`, holding a `SourceID` raw value under the unchanged key, §24.11).
   - *Main camera*: the 2.2 Effects *Framing — saved for {camera}* card's content, verbatim: Zoom, Pan H, Pan V (`isEnabled` from `model.panTravel`), footnote ("You can also drag the preview to pan." / "Zoom in to pan."), `RowDivider`, Rotation segmented, Sideways framing when sideways, Mirror toggle, and a trailing **Reset this camera** (`resetCameraPreset()`, disabled when `camera == initialPreset`). All bindings are `model.effectsBinding(\.camera.…)` as before.
   - *Overlay layer i*: **Position** — the 2×2 corner `ChoiceChip` grid (`setLayerPlacement(.corner(c), at: i)`, selected when `placement == .corner(c)`) plus a fifth chip *Custom* that is present and selected only while `placement` is `.free` (it is a state, not a button: `.disabled(true)` with `.help("Dragged on the preview")`); footnote "Drag the inset on the preview to place it anywhere. With this row focused, arrow keys nudge it by 1 % (Shift: 5 %). Positions are relative to the safe area when one is set in Effects." **Size** `ValueSlider` 15–40 % (`layerBinding(\.sizeFraction, at: i)`), **Rotation** segmented, **Mirror** toggle, `RowDivider`, **Corner radius** 0–24 px, **Border** toggle, **Width** 2–6, **Colour** `ColorPicker` (the 2.2 `borderColorBinding` logic on the layer), status pills (`layerNotDelivering(at: i)` → "Not delivering video"), and a trailing **Reset layer** (`resetLayer(at: i)`, disabled when `hasDefaultAppearance`).
 - **Keyboard**: `.onMoveCommand` on the header button of an overlay row → `nudgeLayer(at: i, dx:dy:)` with ±0.01 (±0.05 when `NSEvent.modifierFlags.contains(.shift)`); `.up` is `dy = −step`. On other rows the command is ignored (no `onMoveCommand`, so nothing swallows it).
@@ -1802,3 +1837,1038 @@ Target: ≥ 25 fps with three overlays on Apple silicon. Everything above is byt
 ### 23.4 Files
 
 New: `CamCycle/Pipeline/CaptureFormat.swift` (`A0000042000000000000001` / `B000003E000000000000001`, `Pipeline` group, `E0000001000000000000001`). Modified: `CameraFeed.swift`, `CaptureEngine.swift`, `FrameProcessor.swift` (`RenderedFrame`, graph timing), `CardRenderer.swift` (`Canvas`), `PipelineHealth.swift`, `AppModel.swift` (`diagnosticSummary` line), `README.md`, this document (preamble, §1, §3, §5.2, §8, §10, §11, §22.6). Gate: §19.1, green with zero Swift warnings; `plutil -lint` clean; nothing under `CamCycleExtension/` or `Shared/` touched.
+
+---
+
+## 24. 2.4 — Sources and screen capture
+
+Branch `feat/screen-source`, after the §23 frame-rate work on the same branch. The app moves 2.3 →
+2.4; the extension stays at 1.7 and nothing under `CamCycleExtension/` or `Shared/` changes.
+Output stays 1280×720 NV12 (420v, BT.709). This section is the build spec for two sequential
+implementers (§24.14); the sections above that it supersedes have been amended in place to point
+here, so where an older paragraph and this one disagree, this one wins. It is numbered 24 because
+§23 already records the performance changes this branch shipped first.
+
+The product idea: a display or a window is "one of the cams". It can be the main picture or any
+overlay layer, it has a row on the shot page like a camera, it is framed by the same preset, it
+can be dragged into place, and every rule that applied to a camera — one role per source, the
+role rules, the disable-on-select conflict, Pause releasing everything, BRB touching nothing —
+applies to it unchanged. What is new is a second kind of feed behind the same slot, a catalog
+that lists three kinds of thing, a permission the app did not need before, and a picker.
+
+### 24.0 What changes, in one table
+
+| Component | 2.3 | 2.4 |
+| --- | --- | --- |
+| Identity | `AVCaptureDevice.uniqueID` strings everywhere | `SourceID` (§24.2): a camera's raw value is still the bare `uniqueID`, so every 2.3 key decodes; screens are `screen:display:<UUID>`, `screen:window:<UUID>`, `screen:app:<bundleID>`. |
+| `CameraCatalog` | cameras | `SourceCatalog` (§24.3): cameras + one automatic source per connected display + the user's picked windows/apps, one ordered list, one selection, rotation membership for all of them. |
+| Permission | Camera | + Screen Recording (§24.4): read with `CGPreflightScreenCaptureAccess`, asked with `CGRequestScreenCaptureAccess`, surfaced on Extension & Status. |
+| Feeds | `CameraFeed` ×4 | `SourceSlot` ×4 (§24.6), each a `CameraFeed` plus a `ScreenSourceFeed` (§24.5) of which at most one runs. The camera path is byte-for-byte 2.3/§23. |
+| Frames | `OverlayFrame(buffer, cameraUniqueID, hostTime)` | `SourceFrame(buffer, sourceID, hostTime, isHeld)`; a held (screen) frame is never stale (§24.7). |
+| Clock | camera delegate; `FrameTicker` for BRB | + the ticker also clocks a screen main source, whose stream delivers only on change (§24.6). |
+| `OverlayLayer` | `cameraUniqueID: String` | `sourceID: SourceID`, encoded under the unchanged JSON key `cameraUniqueID` (§24.2). |
+| `AppModel` | `cameras`, `selectedCamera`, `mainCameraID`, roles by device | `sources`, `selectedSource`, `mainSourceID`, roles by `Source`; `AppModel+Screens.swift` for the picker, permission, cursor and removal intents (§24.8). |
+| Picker | — | `ScreenSourcePicker` over `SCContentSharingPicker` (§24.9); naming the pick needs macOS 15.2 (delivered note, §24.14). |
+| Preview & Cameras | camera rows | *Preview & Sources*: the same rows for every source, a display/window glyph, *Show cursor* in the expanded controls, a *Choose a window or app…* row at the end, unavailable rows with *Choose again…* / *Remove* (§24.10). |
+| Extension & Status | Camera access card | + *Screen Recording* card with *Open Privacy Settings…* (§24.10). |
+| Versions | app 2.3 (4) | app 2.4 (5); extension 1.7 (2) unchanged (§24.12). |
+
+### 24.1 Decisions and their reasons
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| Section number | §24, appended after the §23 performance section. | §23 is cross-referenced from §1, §3, §5, §8, §10, §11 and §22.6; renumbering it would break every one of those to save a number. |
+| Camera IDs | `SourceID.camera(uniqueID).rawValue == uniqueID`, no prefix. The `cam:` spelling exists only in `description` for logs and diagnostics. | `SelectedCameraUniqueID`, `ExcludedFromRotation`, `CameraPresets`, `ExpandedCameraID` and every `layers[].cameraUniqueID` in every 2.3 blob are bare unique IDs. A camera ID never begins with `screen:`, so the two forms cannot collide and no migration is needed. |
+| Window source ID | `screen:window:<UUID>` minted when the picker returns, not the `CGWindowID`. The record carries the last known `windowID` plus the owning bundle ID and title for re-matching. | The brief says so itself: window IDs are not stable across launches. A layer must keep pointing at "that Safari window" when the window comes back with a new ID, which only a token of ours can do. |
+| Stream pixel format | **BGRA** (`kCVPixelFormatType_32BGRA`, sRGB), not 420v. | ScreenCaptureKit's native surface is BGRA; asking it for 420v makes it subsample chroma once on the GPU, the processor converts back to RGB to composite, and the output subsamples again — two chroma passes over text and UI edges. With BGRA the only subsampling is the output's. `CIImage(cvPixelBuffer:)` reads either, so the processor does not care, and the switch to 420v is one line (`pixelFormat` plus `colorMatrix`) if a future measurement wants it. |
+| Framing a screen | Exactly a camera's: fill at zoom 1 under the source's `CameraPreset`, pan where the aspect leaves travel, safe-area fit mode for a letterbox. No new geometry. | A 16:10 display in a 16:9 frame loses 5 % top and bottom under fill, and the existing pan slider (vertical travel appears by itself) or fit mode addresses it. Generalising `sidewaysFraming` to non-sideways sources would change what a stored `.fit` on a 4:3 camera at 0° does today, and 2.4 changes no existing behaviour. Noted in §24.15 as the obvious follow-up. |
+| Static screens | A screen frame is **held**: it stays valid until replaced or the stream stops, and a screen main source is clocked by the `FrameTicker` at 30 fps. | `SCStream` delivers a frame only when the content changed. Under 2.3's rules a slide that has not moved for a second would vanish from its inset, and a screen main source would starve the sink until the extension showed its placeholder. The ticker is the same mechanism BRB already uses; re-rendering the same buffer costs one 720p pass, which the pipeline does per frame anyway. |
+| Overlay stream size | A three-step ladder of widths — 320, 480, 640 — the first at or above what the inset needs, height by the source's aspect, never above the source's own pixel size. Main: the source fitted inside 1280×720. Reconfigured with `updateConfiguration`, never re-created. | The brief asks for the inset's rendered size, rounded up, ≤ 640 wide, re-created on size class change; a ladder *is* the size class, and it bounds reconfigurations to the two crossings a size drag can make. `updateConfiguration` keeps the stream and the permission indicator where they are. |
+| Rotation membership for screens | **Opt-in.** `ExcludedFromRotation` keeps its meaning for cameras; screens are listed in a new inclusion key `ScreenSourcesInRotation`. ⌃⌘0 walks the same set. | The catalog's exclusion default puts a newly plugged camera into the rotation on its own, which is right for a camera and a leak for a desktop: a timer must never put a screen on the air that the user did not tick. |
+| Disconnect fallback | Never lands on a screen source. | Same reason: losing the main camera must not share the desktop by default. A screen source can be main only by an explicit choice. |
+| Restoring a screen main source at launch | Restored like a camera. | The user left it that way and the selection key already says so; the permission indicator makes it visible the moment the window opens. |
+| Picker availability | Window and app sources need macOS 15.2 (`#available`); below it the picker row says so and displays still work. | `SCContentFilter.includedWindows` / `includedApplications`, which name what the user picked, are annotated `API_AVAILABLE(macos(15.2))` in the macOS 26.5 SDK (this spec first said 14.4; the header won). Below that the only way to learn which window a filter is would be matching its `contentRect` against the window list, which is a guess. |
+| App sources | Captured with `SCContentFilter(display:including:exceptingWindows:)` on the display holding the app's frontmost window (main display otherwise). | Application capture in ScreenCaptureKit is per display; the frontmost window is where the app is. |
+| Cursor | `showsCursor` per source, default on, in the expanded controls. | The brief. A display record is persisted only while it differs from the default, so an untouched display writes nothing. |
+| `CameraFeed` | Untouched. | The camera path is the one that was measured in §23; it stays as it was. The slot wraps it. |
+| Late main frames | The engine draws a main frame only when it names the current main source. | A camera frame can still be queued behind a switch to a screen (or another camera); 2.3 tolerated that for camera→camera because the next frame corrected it, but a held screen main has no "next frame" to correct with. The check is the same `sourceID` comparison the overlay path already makes. |
+| Files | `CameraCatalog.swift` → `SourceCatalog.swift` (Pipeline step), `CameraCard.swift` → `SourceCard.swift` and `CamerasPane.swift` → `SourcesPane.swift` (UI step), each an in-place edit of its existing `PBXFileReference` (`path` and the three comments), no new IDs. | A type and its file disagreeing outlives every reader's patience; the pbxproj cost is three lines per file. |
+
+### 24.2 Identity and the screen source record (`ScreenSource.swift`, Pipeline group)
+
+```swift
+/// What a role, a layer, a preset, a rotation entry or a shortcut names. The raw value is the
+/// persisted spelling; for a camera it is the bare `AVCaptureDevice.uniqueID`, so every 2.3
+/// value decodes as a camera without a migration.
+struct SourceID: Hashable, Codable, Sendable, RawRepresentable, CustomStringConvertible {
+    enum Kind: Hashable, Sendable {
+        case camera(uniqueID: String)
+        case display(uuid: String)          // CGDisplayCreateUUIDFromDisplayID, uppercase string
+        case window(token: String)          // a UUID minted by the picker flow
+        case application(bundleIdentifier: String)
+    }
+    let rawValue: String
+    var kind: Kind                          // parsed from rawValue; "screen:" prefix → screen kinds, else camera
+    init(rawValue: String)                  // never fails: an unknown "screen:…" spelling is `.window(token: rest)`,
+                                            // so a value from a newer version degrades to "unavailable", never to a crash
+    static func camera(_ uniqueID: String) -> SourceID          // rawValue = uniqueID
+    static func display(uuid: String) -> SourceID               // "screen:display:<uuid>"
+    static func window(token: String) -> SourceID               // "screen:window:<token>"
+    static func application(bundleIdentifier: String) -> SourceID   // "screen:app:<bundleID>"
+    var isScreen: Bool
+    var description: String                 // "cam:<uniqueID>" / the raw value — logs and diagnostics only
+    // Codable: a single string value (encode rawValue; decode via init(rawValue:))
+}
+
+/// A display, window or application the user can share. Displays are automatic — the catalog
+/// makes one per connected screen — windows and applications come from the picker and persist.
+struct ScreenSource: Equatable, Codable, Sendable, Identifiable {
+    enum Target: Equatable, Sendable {
+        case display(uuid: String)
+        /// `windowID` is the last one seen; nil after a launch until re-matched (§24.3).
+        case window(bundleIdentifier: String, title: String, windowID: CGWindowID?)
+        case application(bundleIdentifier: String)
+    }
+    let id: SourceID
+    var target: Target
+    /// "Display 1", "Display 2 (Studio Display)", "Apple — Safari", "Keynote". Displays are
+    /// renamed on every refresh; picked sources keep the name the picker saw.
+    var name: String
+    var showsCursor = true
+
+    init(display uuid: String, name: String)
+    init(window: SCWindow)                       // token = UUID().uuidString; name = "\(title) — \(app)"; needs ScreenCaptureKit, see below
+    init(application: SCRunningApplication)
+
+    var isDisplay: Bool
+    var kindTitle: String                        // "Display" / "Window" / "App", for accessibility labels
+
+    // Flat encoding — one shape per kind, decoded field by field with defaults like every 2.x struct:
+    //   {"id":"screen:display:37D8…","kind":"display","uuid":"37D8…","name":"Display 2 (Studio Display)","showsCursor":false}
+    //   {"id":"screen:window:6F1C…","kind":"window","bundleIdentifier":"com.apple.Safari","title":"Apple","windowID":1234,"name":"Apple — Safari","showsCursor":true}
+    //   {"id":"screen:app:com.apple.iWork.Keynote","kind":"application","bundleIdentifier":"com.apple.iWork.Keynote","name":"Keynote","showsCursor":true}
+    private enum CodingKeys: String, CodingKey { case id, kind, uuid, bundleIdentifier, title, windowID, name, showsCursor }
+    // init(from:): `id` and `kind` are decoded with `decode` (a record without them is malformed and the
+    // store drops that record, not the array); an unknown kind throws for the same reason; the rest is
+    // decodeIfPresent ?? default. `windowID` is decoded but treated as a hint only.
+}
+```
+
+`ScreenSource.swift` imports `ScreenCaptureKit` for the two convenience initialisers only; the
+value types themselves are Foundation + CoreGraphics so the §19.3-style scripts can compile them
+with `EffectSettings.swift`.
+
+```swift
+/// One thing in the sources list: a connected camera, a connected display, or a picked window
+/// or application (available or not).
+struct Source: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case camera(AVCaptureDevice)
+        case screen(ScreenSource)
+    }
+    let kind: Kind
+    let id: SourceID
+    let displayName: String              // camera: `device.displayName` (the de-duplicated name, as today); screen: `screen.name`
+    /// False only for a picked window/app whose target cannot be found right now. Cameras and
+    /// displays are listed only while connected, so for them this is always true.
+    let isAvailable: Bool
+
+    init(_ device: AVCaptureDevice)      // isAvailable = true
+    init(_ screen: ScreenSource, isAvailable: Bool)
+
+    var device: AVCaptureDevice?         // nil for a screen
+    var screen: ScreenSource?            // nil for a camera
+    var isScreen: Bool
+    var symbolName: String               // camera: the 2.3 type glyph; display "display"; window "macwindow"; app "macwindow.on.rectangle"
+    var kindDescription: String          // "Camera 2" / "Display" / "Window" / "App" — the first word of the row's accessibility label
+    // == compares `id` and `isAvailable`; the device is identified by its uniqueID, which is the id.
+}
+```
+
+`OverlayLayer` (§22.2) changes one stored property and nothing about its bytes:
+
+```swift
+struct OverlayLayer {
+    var sourceID: SourceID               // 2.3: `cameraUniqueID: String`
+    init(sourceID: SourceID, placement: LayerPlacement = .corner(.bottomTrailing))
+    private enum CodingKeys: String, CodingKey {
+        case sourceID = "cameraUniqueID"  // the JSON key does not change; a 2.3 blob decodes as camera IDs
+        case enabled, placement, sizeFraction, rotation, isMirrored, cornerRadius, border
+    }
+}
+```
+`sourceID` is decoded with `decode(String.self)` then `SourceID(rawValue:)`, keeping the 2.3 rule
+that a layer without its identity is malformed. `LegacyOverlayLayout` and the 2.2 migration are
+untouched (`SourceID.camera(legacy.cameraUniqueID)`). `CameraPreset` is unchanged: a screen source
+is framed by one too, stored under its raw ID in `CameraPresets` — zoom and pan on a shared display
+are exactly the "zoom into the part of the screen that matters" the user expects, and the mirror
+toggle is harmless.
+
+`ScreenSourceStore` (same file, main thread, `UserDefaults` like `EffectSettingsStore` but
+immediate — these are single deliberate acts):
+
+```swift
+final class ScreenSourceStore {
+    init(defaults: UserDefaults = .standard)
+    func load() -> [ScreenSource]                     // key "ScreenSources"; one malformed record is dropped, the rest kept
+    func save(_ sources: [ScreenSource])              // display records are written only while showsCursor == false
+    var screensInRotation: Set<String>                // key "ScreenSourcesInRotation", [String] of raw IDs
+    func saveScreensInRotation(_: Set<String>)
+    var screenRecordingRequested: Bool                // key "ScreenRecordingRequested"
+    func markScreenRecordingRequested()
+}
+```
+
+### 24.3 `SourceCatalog` (`SourceCatalog.swift`, renamed from `CameraCatalog.swift`)
+
+```swift
+final class SourceCatalog: ObservableObject {
+    @Published private(set) var sources: [Source]                    // 2.3: `cameras: [AVCaptureDevice]`
+    @Published private(set) var selected: Source?                    // 2.3: `AVCaptureDevice?`
+    @Published private(set) var excludedFromRotation: Set<String>    // cameras; key "ExcludedFromRotation", unchanged
+    @Published private(set) var screensInRotation: Set<String>       // screens; key "ScreenSourcesInRotation" (§24.2)
+    @Published private(set) var screenRecordingAccess: ScreenRecordingAccess   // §24.4
+    private(set) static var displayNames: [String: String]           // camera de-duplication, unchanged
+
+    var onSelectionChange: ((Source?) -> Void)?
+    var fallbackSkipping: (() -> Set<SourceID>)?
+
+    func refresh()                                                   // cameras + displays + picked availability; synchronous
+    func refreshShareableContent()                                   // async re-match of picked sources; no-op unless access is granted
+    var cameras: [AVCaptureDevice]                                   // sources.compactMap(\.device); the camera subset
+    func source(withID id: SourceID) -> Source?
+
+    func select(_ source: Source?)                                   // ⌃⌘n goes through AppModel.selectSource(at:), which refuses an unavailable source
+    func selectNext(skipping: Set<SourceID>)
+    func selectNextInRotation(skipping: Set<SourceID>)
+    var rotationSources: [Source]                                    // cameras not excluded + screens included; all cameras if that is empty
+    func isInRotation(_ source: Source) -> Bool
+    func setRotation(_ included: Bool, for source: Source)
+
+    // Picked sources (window / application) and per-source options
+    func add(_ screen: ScreenSource)                                 // appends, persists, refreshes availability
+    func replaceTarget(of id: SourceID, with screen: ScreenSource)   // "Choose again…": same id, new target/name/windowID
+    func remove(screenID id: SourceID)                               // picked only; a display cannot be removed
+    func setShowsCursor(_ shows: Bool, for id: SourceID)
+    func screenSource(withID id: SourceID) -> ScreenSource?          // displays included, connected or not (for row copy)
+
+    // What a feed needs (main thread; nil when the source is unavailable right now)
+    func screenTarget(for id: SourceID) -> ScreenTarget?             // §24.5
+    func requestScreenRecordingAccess()                              // §24.4
+}
+```
+
+**Merge and order.** `sources` is rebuilt by `refresh()` as three runs in a fixed order:
+
+1. **Cameras** — the 2.3 discovery list (`AVCaptureDevice.DiscoverySession`, the CamCycle device filtered out, names de-duplicated), in discovery order. Unchanged.
+2. **Displays** — one per `NSScreen.screens` entry, main display first as AppKit lists it. ID from `CGDisplayCreateUUIDFromDisplayID(displayID)` where `displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! CGDirectDisplayID` (`CFUUIDCreateString`, uppercase). Name: `"Display \(n)"` for the built-in panel (`CGDisplayIsBuiltin(displayID) != 0`), `"Display \(n) (\(screen.localizedName))"` otherwise, `n` being the 1-based position in `NSScreen.screens` — so a MacBook with a Studio Display lists *Display 1* and *Display 2 (Studio Display)*. A display record in the store (one with `showsCursor == false`) supplies `showsCursor`; otherwise a fresh record with the default. Displays need no permission to be listed: `NSScreen` is not gated.
+3. **Picked sources** — every window/application record from `ScreenSourceStore`, in stored order, `isAvailable` from the last `refreshShareableContent()` (false until the first one completes).
+
+`refresh()` is triggered as today by `AVCaptureDevice.wasConnected/wasDisconnected`, and additionally by `NSApplication.didChangeScreenParametersNotification` (displays come and go) — both on `.main`. It compares the new ID list with the old and publishes only on change (the 2.3 guard, on `sources.map(\.id)` plus availability). The 2.3 fallback rule runs after every refresh: `if selected == nil || !sources.contains(where: { $0.id == selected?.id && $0.isAvailable })` → `select(fallbackSource)`, where `fallbackSource` is the first **camera** not in `fallbackSkipping()`, else the first camera, else nil — never a screen (§24.1). A selected picked window that has just become unavailable therefore hands the main role to a camera, exactly as an unplugged camera does; its layer, if it was one, is kept unavailable.
+
+**Shareable content.** `refreshShareableContent()` runs `Task { @MainActor in … }` around `try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)`; the result is kept as `private var shareable: SCShareableContent?` and each picked record is re-matched:
+
+- window: the first `SCWindow` with `owningApplication?.bundleIdentifier == bundleIdentifier && windowID == lastWindowID`; failing that, the first with that bundle ID, `title == title`, `isOnScreen`, `windowLayer == 0`; failing that, if exactly one on-screen layer-0 window of that app exists, that one (a browser whose tab title changed is still the window the user meant); otherwise unavailable. A match writes the new `windowID` back into the record and the store.
+- application: `applications.first { $0.bundleIdentifier == bundleIdentifier }`; unavailable when the app is not running.
+- display: not matched here — `SCDisplay`s are looked up by `displayID` when a filter is built.
+
+Every error is logged once at info level and leaves availability as it was; `SCStreamError.Code.userDeclined` additionally sets `screenRecordingAccess = .denied`. The call is made only when `screenRecordingAccess == .granted` (it would otherwise raise the system prompt from a background refresh), and it is triggered by: `refresh()` (so a display change or a camera plug re-checks windows too), `NSWorkspace.didLaunchApplicationNotification` / `didTerminateApplicationNotification` / `didActivateApplicationNotification`, `AppModel.refreshEnvironment()` (app activation — the user has just been in another app, possibly opening the window they want), the moment access becomes granted, and after the picker returns. ScreenCaptureKit has no "content changed" notification; these are the moments content changes. Consecutive calls within one second are coalesced.
+
+**Selection persistence.** `SelectedCameraUniqueID` (name unchanged) stores `selected?.id.rawValue`. `init` reads it *before* the first `refresh()` — that refresh's fallback selects a camera and writes it under the same key, which is how 2.3 (and the first cut of 2.4) restored the first camera instead of the user's choice — and `restoreSelection(_ savedID:)` then selects the listed source it names when that source is available, or is a picked source still *pending*: no shareable content has been fetched yet, so its availability is unknown rather than known to be gone. The fallback rule in `rebuildSources` honours the same pending state and runs on every rebuild, whether or not the list changed, so the first `apply` either confirms a restored window main or hands main to a camera. **Rotation.** `isInRotation`: camera → `!excludedFromRotation.contains(rawValue)`; screen → `screensInRotation.contains(rawValue)`. `setRotation` writes whichever set applies and persists it; `rotationSources` filters `sources` to the ticked sources that can be captured right now (`canCapture`: a camera always, a screen only with Screen Recording granted — a timer landing on a screen without it would release the main slot and blank the output for a whole interval) and falls back to *all cameras* (not all sources) when that is empty, so the all-excluded fallback of 2.x cannot put a screen in the rotation either. `selectNext`/`selectNextInRotation`/`advance(through:skipping:)` are the 2.3 code over `[Source]` with `Set<SourceID>` — `selectNext` walks `sources.filter { canCapture($0) && (!$0.isScreen || isInRotation($0)) }` so ⌃⌘0 cycles onto a screen only when the user has admitted it to the rotation (§24.1) and it can be captured; unavailable sources are skipped by both.
+
+`AVCaptureDevice.displayName` stays as it is.
+
+### 24.4 Screen Recording permission (`ScreenRecordingAccess`, in `ScreenSourceFeed.swift`)
+
+```swift
+enum ScreenRecordingAccess: Equatable {
+    case granted, denied, notDetermined
+    /// `CGPreflightScreenCaptureAccess()`; false is `.denied` once a request has been made in this or an earlier
+    /// launch (`ScreenSourceStore.screenRecordingRequested`), `.notDetermined` before.
+    static func current(requested: Bool) -> ScreenRecordingAccess
+    /// `CGRequestScreenCaptureAccess()`: shows the system prompt the first time, returns the current state; the
+    /// prompt's answer arrives later through `current(requested:)` on the next refresh.
+    static func request() -> ScreenRecordingAccess
+    var title: String            // "Allowed" / "Denied" / "Not yet requested"
+}
+```
+
+CoreGraphics has no "not determined" answer, which is why the store remembers that a request was made. The catalog holds the published value and re-reads it in `refresh()` and in `AppModel.refreshEnvironment()` (already run on `didBecomeActive`, which is when the user returns from System Settings). When it flips to `.granted`, the catalog runs `refreshShareableContent()` and the model runs `syncSourceFeeds()` so a role that was waiting starts.
+
+**Prompting.** The intents that prompt are giving a screen source a role and ticking one into the rotation: `AppModel.setRole(.main/.overlay, for: screenSource)`, `selectSource` on a screen and `setRotation(true, for: screenSource)` call `ensureScreenRecordingAccess()` first, which returns immediately when granted and otherwise calls `request()` and marks the store. The role or the tick is kept regardless: the layer or selection is persisted, its feed is started when access arrives, and until then the row says why (§24.10); a ticked screen stays out of the rotation and the cycle until access is granted (§24.3). `CGRequestScreenCaptureAccess()` returns before the prompt is answered — a first request comes back false with the dialog still on screen — so `SourceCatalog.requestScreenRecordingAccess()` keeps publishing `.notDetermined` in that case rather than flipping to `.denied`: the row says *Waiting for Screen Recording* and the status card keeps its neutral pill, and the answer is read by `refreshScreenRecordingAccess()` on the next `didBecomeActive`, when `current(requested: true)` yields `.denied` or `.granted`. Nothing spins: a feed asked to start without access fails once with `SCStreamError.userDeclined`, reports `.stopped(.needsPermission)` and waits for the next `syncSourceFeeds()`. Displays are listed and selectable before permission exists; the first `SCShareableContent` call would also raise the prompt, which is why the catalog never makes it unprompted.
+
+**The relaunch quirk.** macOS applies a newly granted Screen Recording permission to a running process inconsistently (System Settings offers *Quit & Reopen* for a reason): `CGPreflightScreenCaptureAccess()` may already say true while `startCapture` still fails with `userDeclined`. The feed reports that combination as `.stopped(.needsRelaunch)` and the row says "Relaunch CamCycle to finish turning on Screen Recording." Recorded here so nobody debugs it twice.
+
+`SystemSettingsPane.openScreenRecordingPrivacy()` opens
+`x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture`.
+
+### 24.5 `ScreenSourceFeed` (`ScreenSourceFeed.swift`, Pipeline group)
+
+```swift
+/// What a feed needs to capture one screen source: the filter, the source's own pixel size (for the
+/// stream size) and the flags that shape the configuration. Built by the catalog on the main thread.
+struct ScreenTarget {
+    let sourceID: SourceID
+    let filter: SCContentFilter
+    let pixelSize: CGSize            // display: SCDisplay.width/height × NSScreen.backingScaleFactor; window: SCWindow.frame.size × scale of its screen; app: its display's
+    let isWindow: Bool               // scalesToFit + opaque background apply to window filters
+    let showsCursor: Bool
+    /// What must differ for the engine to restart the stream rather than reconfigure it: the raw ID plus
+    /// the window ID / display ID / bundle ID the filter was built from.
+    let identity: String
+}
+
+/// The stream's output size for a role. Pure; the model calls it too (for `selectedSourceExtent`).
+enum ScreenStreamPlanner {
+    static let mainBox = CMVideoDimensions(width: 1280, height: 720)
+    static let overlayWidths: [Int32] = [320, 480, 640]
+    /// Main: the source fitted inside `mainBox`, never upscaled. Overlay: the first ladder width at or above what
+    /// covers `minimum` in both dimensions (scale = max(minW/srcW, minH/srcH)), else 640, height by aspect, both
+    /// capped at the source's own size. Even numbers.
+    static func size(for role: FeedRole, minimum: CMVideoDimensions?, sourcePixelSize: CGSize) -> CMVideoDimensions
+}
+enum FeedRole: Equatable { case main, overlay }
+
+final class ScreenSourceFeed: NSObject, SCStreamOutput, SCStreamDelegate {
+    enum StopReason: Equatable { case released, paused, needsPermission, needsRelaunch, contentGone, failed(String), userStopped }
+    enum State: Equatable { case idle, starting, running, stopped(StopReason) }
+
+    init(name: String, queueLabel: String, role: FeedRole)
+    var onFrame: ((SourceFrame) -> Void)?              // on the feed's queue; the frame is `isHeld == true`
+    var onStateChange: ((State) -> Void)?              // main thread
+    private(set) var state: State                      // main thread
+
+    func use(_ target: ScreenTarget?)                  // any thread → main; nil stops, releases the stream and reports .stopped(.released)
+    func setMinimumDimensions(_ dimensions: CMVideoDimensions)   // overlay only; re-plans the size; ignored when unchanged
+    func setShowsCursor(_ shows: Bool)
+    func setPaused(_ paused: Bool)                     // stopCapture / startCapture; the stream object is kept
+    func stop()
+}
+```
+
+**Lifecycle.** All stream calls are made on the main thread inside `Task { @MainActor in … }` (ScreenCaptureKit's start/stop/update calls are async; serialising them on main keeps the state machine readable and matches where the model already is). `use(target)`: if a stream exists for a different `identity`, stop and drop it; build `SCStreamConfiguration` per below; `stream = SCStream(filter:configuration:delegate: self)`; `try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)`; `state = .starting`; `try await stream.startCapture()` → `.running`. Errors map to `StopReason`: `SCStreamError.Code.userDeclined` → `.needsPermission` when `CGPreflightScreenCaptureAccess()` is false, `.needsRelaunch` when it is true; `.noWindowList`, `.noDisplayList`, `.noCaptureSource`, `.failedNoMatchingApplicationContext` → `.contentGone`; `.userStopped` → `.userStopped` (the macOS 14 menu-bar *Stop sharing*); anything else → `.failed(localizedDescription)`. `use(nil)`, `stop()` and Pause call `stopCapture()` (errors from stopping an already-stopped stream are ignored). The feed never retries by itself: a stopped feed stays stopped until the model calls `use` again, which it does from `syncSourceFeeds()` on every refresh trigger in §24.3 — that is the "retry when shareable content changes" of the brief, and it is bounded by those triggers.
+
+**Configuration** (`makeConfiguration(target:size:)`):
+
+| Property | Value | Why |
+| --- | --- | --- |
+| `width`, `height` | `ScreenStreamPlanner.size(...)` | §24.1 |
+| `pixelFormat` | `kCVPixelFormatType_32BGRA` | §24.1 |
+| `colorSpaceName` | `CGColorSpace.sRGB` | what the screen is; the processor's render into the 709-tagged output does the conversion |
+| `minimumFrameInterval` | `CMTime(value: 1, timescale: 30)` | the pipeline's rate; SCStream delivers only on change below that |
+| `queueDepth` | 5 | SCK's floor is 3; the slot holds one frame and the processor may be reading another while the slot is replaced, so two are ours |
+| `showsCursor` | `target.showsCursor` | per source |
+| `scalesToFit` | `target.isWindow` | a window is scaled into the frame preserving aspect; a display already has the frame's aspect by construction |
+| `shouldBeOpaque`, `backgroundColor` | `true`, `.black` | a window's transparent regions and any letterbox arrive as black rather than as alpha the 420v output would drop unpredictably |
+| `capturesAudio` | `false` (default) | no audio anywhere in CamCycle |
+
+**Frames.** `stream(_:didOutputSampleBuffer:of:)` on the feed's own serial queue (`dev.arlint.CamCycle.screen.main`, `…screen.overlay.0…2`, `.userInitiated`): read `SCStreamFrameInfo.status` from the first attachment dictionary; only `.complete` frames carry new pixels — `.idle`, `.blank`, `.suspended`, `.started`, `.stopped` return at once (`.blank` is a window that is fully occluded or minimised; the slot keeps the last real frame, which is the honest picture). Then `CMSampleBufferGetImageBuffer` → `onFrame(SourceFrame(buffer:, sourceID:, hostTime: CMClockGetTime(CMClockGetHostTimeClock()), isHeld: true))`. The delegate does nothing else; the slot is a lock, so there is no second hop. **Window resizes:** the same callback reads `SCStreamFrameInfo.contentRect` and `.scaleFactor`; when the content's aspect differs from the current configuration's by more than 2 %, and at most once every 0.5 s, it dispatches to main a re-plan with the new pixel size and `try await stream.updateConfiguration(newConfiguration)`. `setMinimumDimensions` and `setShowsCursor` take the same `updateConfiguration` path; neither restarts the stream.
+
+**Stops.** `stream(_:didStopWithError:)` (any thread) → main → `state = .stopped(reason)` with the mapping above and one log line at error level naming the source. The stream object is dropped. Nothing is scheduled.
+
+### 24.6 `CaptureEngine` — source-agnostic slots
+
+```swift
+/// A frame from any source. `isHeld` is the one difference between kinds the pipeline cares about:
+/// a camera frame goes stale after a second; a screen frame is the screen until the next one.
+struct SourceFrame {                 // replaces OverlayFrame (§8, §22.5)
+    let buffer: CVPixelBuffer
+    let sourceID: SourceID
+    let hostTime: CMTime
+    let isHeld: Bool
+}
+
+enum FeedTarget {
+    case camera(AVCaptureDevice)
+    case screen(ScreenTarget)
+    var sourceID: SourceID
+    var identity: String             // camera: uniqueID; screen: ScreenTarget.identity
+}
+enum FeedSlot: Hashable { case main, overlay(Int) }
+
+/// One role's feeds. At most one runs; switching kinds hands the other `nil` first, so a camera is
+/// released before a stream starts and a stream is stopped before a camera opens.
+final class SourceSlot {
+    init(name: String, sessionQueueLabel: String, screenQueueLabel: String, role: FeedRole,
+         deliveryQueue: DispatchQueue, preferredPreset: AVCaptureSession.Preset?)
+    var onFrame: ((SourceFrame) -> Void)?                     // camera frames arrive on deliveryQueue with isHeld false; screen frames on the screen queue with isHeld true
+    var onScreenStateChange: ((ScreenSourceFeed.State) -> Void)?
+    func use(_ target: FeedTarget?)
+    func setMinimumDimensions(_ dimensions: CMVideoDimensions) // both feeds; each ignores an unchanged value
+    func setShowsCursor(_ shows: Bool)
+    func setPaused(_ paused: Bool)                            // both
+    func stop()                                               // both
+}
+```
+
+`CameraFeed` is not modified; the slot wraps its `onFrame` (`buffer, uniqueID, pts`) into
+`SourceFrame(buffer, .camera(uniqueID), pts, isHeld: false)`. The main slot's `CameraFeed` still
+has `preferredPreset: nil` and never receives a minimum; the overlay slots' keep `.hd1280x720`
+and the §23 format chooser.
+
+```swift
+final class CaptureEngine {                                   // main-thread API, as before
+    init(sink: VirtualCameraSink)
+    var previewLayer: AVSampleBufferDisplayLayer
+    var onScreenFeedStateChange: ((FeedSlot, ScreenSourceFeed.State) -> Void)?   // main thread; set once by the model
+    func requestAccess(_ completion: @escaping (Bool) -> Void) // camera; unchanged
+    func use(_ target: FeedTarget?)                            // main; 2.3: use(_ device: AVCaptureDevice?)
+    func useOverlay(_ target: FeedTarget?, at slot: Int)      // 2.3: useOverlay(_ device:at:)
+    func setShowsCursor(_ shows: Bool, at slot: FeedSlot)
+    func setPaused(_ paused: Bool)                             // every slot, both feeds; flush + clear as 2.3, plus the held main slot
+    func apply(_ settings: EffectSettings)                     // unchanged signature; sizing reaches both feeds of each slot
+    func setBeRightBackImage(_:), setPreviewActive(_:), snapshotStats(), stop()
+}
+```
+
+State on the processing queue gains `mainSourceID: SourceID?` (set by `use`, dispatched), `heldMain: LatestValue<SourceFrame?>` (a lock, like the overlay slots), and `clockNeeds: Set<ClockNeed>` with `enum ClockNeed { case beRightBack, heldMain }`. The single `FrameTicker` runs while `clockNeeds` is non-empty (`updateClock()` after every change); 2.3's start/stop on `beRightBack.active` becomes insert/remove of `.beRightBack`, and `use(.screen)` / `use(.camera)` / `use(nil)` insert/remove `.heldMain` (and `heldMain.store(nil)` on leaving a screen).
+
+The main slot's `onFrame`:
+
+```swift
+mainSlot.onFrame = { [weak self] frame in
+    guard let self else { return }
+    if frame.isHeld { self.heldMain.store(frame) }            // any thread; the ticker draws it
+    else { self.handleMainFrame(frame) }                      // processing queue, as today
+}
+```
+
+`handleMainFrame(_ frame: SourceFrame)` is §5.2 with one added guard after the pause/BRB check:
+`guard frame.sourceID == mainSourceID else { return }` (§24.1, late frames), and the render/emit
+half extracted into `renderAndEmit(_ source: CVPixelBuffer, captureWait: UInt64?, settings:)` so
+the tick can share it. The tick handler (`emitClockedFrame`, replacing `emitBeRightBackFrame`):
+
+```
+let settings = settingsSlot.peek()
+guard !isPaused, sink.state == .connected || relay.isActive else { return }
+if settings.beRightBack.active { emit(processor.beRightBackFrame(settings.beRightBack), at: now); health.recordFrame(FrameTimings(), noOverlayAges, nil); return }
+guard clockNeeds.contains(.heldMain), let held = heldMain.peek(), held.sourceID == mainSourceID else { return }
+if settings.blur.enabled { segmenter.submit(held.buffer, at: now) }
+renderAndEmit(held.buffer, captureWait: nil, settings: settings)    // FrameTimings.captureWait nil: there is no camera clock to measure against
+```
+
+So a screen main source produces exactly 30 output frames a second whether or not the screen
+changes, the overlays keep compositing over it at their own pace, and `framesPerSecond` counts
+them, which keeps the LIVE badge and the sidebar honest. A stream that stops for any reason takes
+its held frame with it: the engine's `onScreenStateChange` handlers store `nil` into `heldMain` or
+the overlay slot on every `.stopped` state before forwarding it to the model, so a main screen
+falls to *No frames* (and the extension's placeholder) and an overlay disappears — the same
+behaviour a camera has after its staleness window. Once macOS has told the user sharing stopped,
+or the window has closed, the last picture must not keep going out (the same principle
+`setPaused` states for a paused screen). The clear is safe: the feed cuts the stream off
+(`context ← nil`) before it reports, so no later frame of that stream can land, and the slots are
+locks. A stream superseded by a restart of the same slot reports nothing — `didStopWithError`
+filters on `self.stream === stream` — so a same-identity restart keeps its picture. The model
+additionally asks the catalog for a shareable-content refresh when a slot goes from `.running` to
+`.stopped(.contentGone)` (`screenFeedStateChanged`), because closing a window inside the frontmost
+app fires none of §24.3's triggers; guarding on `.running` keeps a target that fails at start from
+refreshing, retrying and failing once a second. The row and the stream state say why, and §24.8
+shows it.
+
+`apply(_:)`: the §23 per-slot minimum is handed to `overlaySlots[i].setMinimumDimensions(...)`,
+which the slot forwards to both feeds — the camera feed picks a device format as in §23, the screen
+feed re-plans its stream size. `setPaused(true)`: every slot's both feeds are paused (sessions
+stopped, streams `stopCapture`d — the camera light and the purple screen-recording indicator both go
+out), then on the processing queue `isPaused = true`, `relay.flush()`, every overlay slot and
+`heldMain` ← nil. `setPaused(false)` resumes both feeds of every slot; a screen feed calls
+`startCapture` on the stream it kept. BRB touches no feed, as before. `stop()` stops every slot.
+
+Screen state changes from a slot are forwarded as `onScreenFeedStateChange(slot, state)` on main.
+
+Queues (amends §4): `dev.arlint.CamCycle.screen.main` and `dev.arlint.CamCycle.screen.overlay.0…2`
+(`.userInitiated`), one per `ScreenSourceFeed`, carry only the SCStream sample callback, whose
+whole job is one `LatestValue.store`. Stream control runs on main.
+
+### 24.7 `FrameProcessor` and `PipelineHealth`
+
+`FrameInput.overlays: [SourceFrame?]`. Stage 5's guard becomes
+
+```
+guard slot < input.overlays.count, let frame = input.overlays[slot],
+      frame.sourceID == layer.sourceID,
+      frame.isHeld || (input.now - frame.hostTime).seconds < Self.overlayStaleness
+else { continue }
+```
+
+Nothing else in the processor changes: a BGRA screen buffer enters `CIImage(cvPixelBuffer:)` like a
+420v camera buffer, is framed by `layer.insetPreset` (or the main preset), and is rendered into the
+same 709-tagged 420v output. `PersonSegmenter` accepts a BGRA main buffer (Vision does), so blur on
+a screen is merely odd, not broken. `PipelineHealth` and `PipelineStats` are unchanged; the engine
+reports `overlayAges[i] = nil` for a held frame (there is no meaningful age), so the age-based pill
+never fires for a screen layer — §24.8 replaces it with the stream state — and `captureWait` is nil
+for clocked frames, which the EMA already tolerates.
+
+### 24.8 `AppModel` — state and intents
+
+Published, in `AppModel.swift`:
+
+```swift
+@Published private(set) var sources: [Source]                 // 2.3: cameras: [AVCaptureDevice]
+@Published private(set) var selectedSource: Source?           // 2.3: selectedCamera
+@Published private(set) var screensInRotation: Set<String>    // assigned from the catalog like excludedFromRotation
+@Published private(set) var screenRecordingAccess: ScreenRecordingAccess
+/// Per feed slot, the screen feed's state; absent while the slot runs a camera or nothing.
+@Published var screenFeedStates: [FeedSlot: ScreenSourceFeed.State] = [:]
+/// The last picker failure, for the picker row; cleared on the next attempt.
+@Published var sourcePickerError: String?
+var mainSourceID: SourceID?                                    // 2.3: mainCameraID
+var overlayFeedIdentities: [String?]                           // 2.3: overlayFeedDeviceIDs; FeedTarget.identity per slot
+var mainFeedIdentity: String?
+let screenStore = ScreenSourceStore()
+```
+
+`SourceRole` replaces `CameraRole` with the same three cases; `RoleChoice` is unchanged.
+`ResolvedLayer` becomes `{ index, layer, source: Source? }` with `id = layer.sourceID.rawValue`;
+`source` is nil when the catalog does not list the source (camera unplugged, display disconnected)
+and non-nil but `!isAvailable` for a picked window/app that cannot be found. Both read as "not
+delivering" to the feeds and as an unavailable row to the UI.
+
+`AppModel+Layers.swift` — every signature that took `AVCaptureDevice` takes `Source`; the bodies
+compare `id`s instead of `uniqueID`s and are otherwise the 2.3 code:
+
+```swift
+func role(of source: Source) -> SourceRole
+func roleChoice(of source: Source) -> RoleChoice
+func layerIndex(for source: Source) -> Int?
+func roleUnavailableReason(_ choice: RoleChoice, for source: Source) -> String?   // + "Choose the window again first" for an unavailable picked source on .main/.overlay
+func setRole(_ choice: RoleChoice, for source: Source)     // screen: ensureScreenRecordingAccess() first (§24.4)
+var overlaySkipSet: Set<SourceID>
+static func enforceRoles(_ settings: inout EffectSettings, mainSourceID: SourceID?)
+func syncSourceFeeds()                                      // 2.3: syncOverlayFeeds
+func layerNotDelivering(at index: Int) -> Bool
+```
+
+`syncSourceFeeds()` (normative):
+
+```
+let resolved = effects.layers.enumerated().map { i, layer in ResolvedLayer(index: i, layer: layer, source: sources.first { $0.id == layer.sourceID }) }
+if resolved != layers { layers = resolved }
+for slot in 0..<OverlayLayer.maximumCount {
+    let desired: FeedTarget? = slot < resolved.count && resolved[slot].layer.enabled ? feedTarget(for: resolved[slot].source) : nil
+    guard desired?.identity != overlayFeedIdentities[slot] else { continue }
+    overlayFeedIdentities[slot] = desired?.identity
+    if desired == nil { screenFeedStates[.overlay(slot)] = nil }
+    capture.useOverlay(desired, at: slot)
+}
+```
+
+`feedTarget(for source: Source?) -> FeedTarget?`: nil → nil; camera → `.camera(device)`; screen →
+`catalog.screenTarget(for: id).map(FeedTarget.screen)` — nil when the source is unavailable or
+Screen Recording is not granted, so an unavailable layer's slot is handed nil (released) and picked
+up again on the refresh that makes it available. Because `identity` includes the window ID, a
+window re-matched after a relaunch, or re-chosen by the user, restarts its stream without the
+model knowing why.
+
+`mainCameraChanged(to:)` becomes `mainSourceChanged(to source: Source?)` (in `AppModel+Effects.swift`),
+the 2.3 body with `mainSourceID = source?.id`, `next.camera = preset(for: source)`, and at the end
+`mainFeedIdentity = target?.identity; capture.use(feedTarget(for: source))`. The catalog's
+`onSelectionChange` delivers a `Source?`. `selectSource(_:)` / `selectSource(at:)` replace
+`selectCamera(_:)` / `selectCamera(at:)`; `selectSource` refuses an unavailable source first —
+`guard source.isAvailable` before anything resumes from Pause or stops the rotation, since the
+`⌃⌘n` hotkey bypasses the disabled menu item and the greyed *Main* chip — and on a screen calls
+`ensureScreenRecordingAccess()` before `catalog.select`. `cycle()` passes `overlaySkipSet`.
+`isSelected(_ source: Source)`, `isInRotation(_:)`, `setRotation(_:for:)` take `Source`;
+`setRotation(true, for:)` on a screen calls `ensureScreenRecordingAccess()` (§24.4).
+`presets` stays `[String: CameraPreset]` keyed by `SourceID.rawValue`; `preset(for source:)`.
+`selectedSourceExtent` (2.3: `selectedCameraExtent`): camera → the device's active format as
+today; screen → `ScreenStreamPlanner.size(for: .main, minimum: nil, sourcePixelSize:)` from the
+catalog's pixel size — the same function the feed used, so `panTravel` and the render agree.
+
+`layerNotDelivering(at:)`: for a camera layer, the 2.3 rule; for a screen layer,
+`screenFeedStates[.overlay(index)]` is a `.stopped` other than `.released`/`.paused`, or `.starting`
+for more than two seconds (the model stamps the transition time). `screenFeedDescription(for slot:)`
+turns a state into the row's pill: "Screen Recording is off" (`.needsPermission`, reachable only in
+the revocation race, and worded as the refusal `availabilityNote` reports once the catalog has
+caught up), "Relaunch to finish enabling", "Window closed", "Stopped from the menu bar", "Not
+delivering video". "Waiting for Screen Recording" is `availabilityNote`'s copy for
+`.notDetermined` — the prompt is open — and "Screen Recording is off" its copy for `.denied`
+(§24.4).
+
+`AppModel+Screens.swift` (new, root group, Pipeline step):
+
+```swift
+extension AppModel {
+    var supportsWindowSources: Bool                          // #available(macOS 15.2, *) — see §24.14 Delivered
+    /// Opens the system picker; `role` is what the chosen source gets when the picker returns (nil: listed, no role).
+    func presentSourcePicker(role: RoleChoice?)
+    /// Re-picks the target of an unavailable picked source; the id, its layer and its selection are kept.
+    func rechooseSource(_ id: SourceID)
+    /// Removes a picked source and its layer; if it was main, the catalog falls back to a camera.
+    func removeScreenSource(_ id: SourceID)
+    func setShowsCursor(_ shows: Bool, for source: Source)   // catalog + capture.setShowsCursor for every slot running it
+    func requestScreenRecordingAccess()                      // the Extension & Status button
+    @discardableResult func ensureScreenRecordingAccess() -> ScreenRecordingAccess
+    /// The row copy for a source that is not delivering: nil when there is nothing to say.
+    func availabilityNote(for source: Source) -> String?     // "Not connected", "Window not found — choose again", "Screen Recording is off", "Relaunch CamCycle …"
+    var screenRecordingDescription: String                   // for the status card and diagnostics
+}
+```
+
+`presentSourcePicker` / `rechooseSource` own one `ScreenSourcePicker` instance (`lazy var` in
+`AppModel.swift` next to the other components) and a `pendingPick: (role: RoleChoice?, replacing: SourceID?)`;
+the picker's completion (§24.9) turns the filter into a `ScreenSource` and then: replacing →
+`catalog.replaceTarget(of:with:)`; new → `catalog.add(_:)`; then `setRole(role, for:)` when a role
+was requested; then `catalog.refreshShareableContent()`. A cancelled picker clears `pendingPick`.
+
+`AppModel.init`: `catalog.$sources.assign(to: &$sources)`, `$selected → $selectedSource`,
+`$screensInRotation`, `$screenRecordingAccess`; `catalog.$sources.dropFirst().sink { syncSourceFeeds() }`
+(the 2.3 camera-list hook, now covering displays and picked availability);
+`capture.onScreenFeedStateChange = { [weak self] slot, state in self?.screenFeedStates[slot] = state }`;
+`Self.enforceRoles(&composed, mainSourceID: catalog.selected?.id)`; the 2.2 migration reads
+`composed.layers.first?.sourceID.rawValue` for the preset lookup. `start()`: after the camera
+access callback, `catalog.refresh()` and `syncSourceFeeds()` as today; additionally the four
+`NSWorkspace` observers from §24.3 are installed here (they call `catalog.refreshShareableContent()`).
+`refreshEnvironment()`: also re-reads Screen Recording access; when it becomes `.granted`,
+`catalog.refreshShareableContent()` and `syncSourceFeeds()`. `stop()`: unchanged (`capture.stop()`
+stops streams too).
+
+Wording: `feedHeadline` "Feeding “CamCycle” from \(selectedSource?.displayName ?? "no source")";
+`feedDescription` likewise; `diagnosticSummary` gains `"Screen Recording: \(screenRecordingDescription)"`
+after the camera-access line, "Main camera:" becomes "Main source:" with the kind in brackets
+(`"Display 2 (Studio Display) [display]"`), and `layerDescription` names the source the same way;
+`layerDescription` appends `· not found` for an unavailable picked source.
+
+### 24.9 The picker (`ScreenSourcePicker.swift`, root group)
+
+```swift
+final class ScreenSourcePicker: NSObject, SCContentSharingPickerObserver {   // available on 14.0; the 15.2 check is inside (§24.14 Delivered)
+    enum Outcome { case picked(ScreenSource, ScreenMatch), cancelled, failed(String) }
+    static var supportsNamedContent: Bool             // #available(macOS 15.2, *)
+    override init()                                   // adds itself as observer of SCContentSharingPicker.shared once
+    var onOutcome: ((Outcome) -> Void)?               // main thread
+    /// Configures the shared picker for a single window or application and presents it.
+    func present()
+}
+```
+
+`present()`: `let picker = SCContentSharingPicker.shared`; `picker.configuration = configuration` where
+`configuration.allowedPickerModes = [.singleWindow, .singleApplication]` (displays are already in the
+list; multiple selections have no row to live in), `configuration.excludedBundleIDs = [Bundle.main.bundleIdentifier!]`
+(sharing CamCycle's own window into CamCycle is the feedback loop the catalog already filters for the
+virtual camera), `configuration.allowsChangingSelectedContent = false`; `picker.maximumStreamCount = nil`
+is left alone; `picker.isActive = true`; `picker.present()`. Observer callbacks are hopped to main:
+
+- `contentSharingPicker(_:didUpdateWith filter: SCContentFilter, for stream: SCStream?)`: `switch filter.style` — `.window` → `filter.includedWindows.first.map(ScreenSource.init(window:))`; `.application` → `filter.includedApplications.first.map(ScreenSource.init(application:))`; anything else (a display, which the modes exclude, or an empty selection) → `.failed("Nothing usable was chosen.")`. Outcome `.picked`.
+- `contentSharingPicker(_:didCancelFor:)` → `.cancelled`.
+- `contentSharingPickerStartDidFailWithError(_:)` → `.failed(error.localizedDescription)`; the model publishes it as `sourcePickerError` and the picker row shows it under the button.
+
+After every outcome `picker.isActive = false`, so the system's picker affordance does not linger
+while CamCycle is not asking. The picker needs Screen Recording access; `presentSourcePicker` runs
+`ensureScreenRecordingAccess()` first and, when the answer is not `.granted`, shows the picker row's
+permission note instead of presenting (the system would otherwise present an empty picker).
+
+### 24.10 UI
+
+**Preview & Sources** (`SourcesPane.swift`, renamed; `AppSection.cameras.title` becomes
+"Preview & Sources", `subtitle` "Build the shot: the main picture, up to three overlays, and what each
+one looks like — cameras, displays and windows alike."). Card *Sources* (subtitle "Pick the main
+source, add up to three overlays, and open a row to frame it. Drag an overlay on the preview to place
+it."). Rows, in §22.10's order over sources: the main source; each layer slot — its `SourceCard` when
+its source is listed and available, otherwise an *unavailable row*; every other listed source in
+catalog order; then the **picker row**. The 2.3 footnote gains one sentence: "Screens join Auto-Switch
+only when you tick them." Empty state: "No sources found" is impossible once a display is connected,
+so it stays for the no-display, no-camera case with the 2.3 hint.
+
+**Unavailable rows** (the 2.3 not-connected treatment, generalised): glyph `video.slash` for a camera,
+`display.trianglebadge.exclamationmark` for a display, `macwindow.badge.plus` for a window/app; text
+"Overlay N — \(source name)" when the source is listed — the pill beside it states the problem once,
+and a window name that already carries an em-dash is not given a second — or "Overlay N — camera not
+connected" / "… — display not connected" when the catalog no longer lists it and the name went with
+it; `PillBadge` warning with the note from `availabilityNote(for:)`; actions: **Remove** (`removeLayer(at:)`,
+tooltip as 2.3) for every kind, plus **Choose again…** (`rechooseSource(id)`) for a picked source, and
+for a picked source in role *Off* that is unavailable (no layer) the row still lists it with **Choose
+again…** and **Remove source** (`removeScreenSource(id)`). A picked source that *is* available is a
+`SourceCard`, whose context menu offers the same **Choose again…** / **Remove source** in every role,
+with a trash `IconButton` in the header of an *Off* row for discoverability — otherwise a window that is
+still open could be forgotten only by quitting its app first. Displays have neither. When
+Screen Recording is not granted, every screen row that holds a role carries the pill "Screen Recording
+is off" with an **Open Privacy Settings…** button (`SystemSettingsPane.openScreenRecordingPrivacy()`),
+and after a grant that has not reached the process, "Relaunch CamCycle to finish".
+
+**`SourceCard`** (`SourceCard.swift`, renamed from `CameraCard.swift`; `source: Source` instead of
+`device`): the header's type glyph is `source.symbolName`; the name is `source.displayName`; badges,
+role control, reorder, *In rotation* and the `KbdChip` are unchanged (position = index in `sources` +
+1). Expanded controls: main → the 2.3 framing controls verbatim (`Framing — saved for this source`);
+overlay → the 2.3 layer controls; **both** gain, for a screen source, a `SettingRow("Show cursor",
+detail: "Draw the pointer into the picture.")` with a switch bound to `setShowsCursor(_:for:)`, placed
+after Mirror image. The "In rotation" checkbox's tooltip on a screen row: "Screens stay out of the
+rotation until you tick this." Accessibility label: "\(source.kindDescription), \(name), main source" —
+"Camera 2, Desk View, overlay 1" as before, "Display, Display 2 (Studio Display), main source",
+"Window, Apple — Safari, overlay 2". `NudgeCommands`, `LayerBadge`, the placement picker and the
+bindings are untouched.
+
+**Picker row** (in `SourcesPane`): glyph `plus.rectangle.on.rectangle`, text "Choose a window or app…",
+and two `ChoiceChip`s **Main…** / **Overlay…** (`presentSourcePicker(role:)`; *Overlay…* disabled with
+the 2.3 limit tooltip when three layers exist) plus the row itself as a button for `role: nil`. Under
+it, `Footnote`: when `!supportsWindowSources` "Window and app sources need macOS 15.2 or later. Displays
+are listed above."; when access is not granted "Sharing a window needs Screen Recording access." with
+the settings button; `sourcePickerError` in the danger colour when set.
+
+**Extension & Status** (`ExtensionStatusPane.swift`): a new card between *Camera access* and
+*Diagnostics*: `Card("Screen Recording", subtitle: "Needed only to share a display or window as a source.
+CamCycle captures it into the virtual camera and nowhere else.")` with a `PillBadge` of
+`screenRecordingAccess.title` (success / danger / neutral), **Open Privacy Settings…** when not granted,
+**Allow…** (`requestScreenRecordingAccess()`) when `.notDetermined`, and the relaunch note when a feed
+reports `.needsRelaunch`. Nothing existing is renamed. Sidebar attention dot: none for this (a missing
+permission for a feature not in use is not attention-worthy; a screen source holding a role without it
+is shown on its own row and the preview).
+
+**Preview** (`PreviewPanel.swift`): the bottom bar and the collapsed strip show
+`selectedSource?.displayName ?? "No source"`; the state `.noCamera` becomes `.noSource` with badge
+"No source"; `PreviewInsets` filters on `resolved.source?.isAvailable == true`. While the main source
+is a screen whose feed is not `.running`, the LIVE badge's help says the feed state, and so does the
+*No frames* badge's — a screen whose stream never started, or whose stream stopped and took its held
+frame with it (§24.6), lands there — falling back to the generic sentence only for a camera. No other
+change: insets from screen layers are dragged like any other.
+
+**Sidebar** (`SidebarView.swift`): footer "Live · \(source.displayName)"; "No camera / Connect a camera
+to start" becomes "No source / Connect a camera or a display"; "Pausing releases every camera" →
+"… every camera and screen".
+
+**Menus** (`StatusMenuBuilder.swift`, `MainMenu.swift`, `AppDelegate.swift`): the status menu header
+"Cameras" → "Sources"; items over `model.sources` with the source's glyph as `image` (16 pt template
+symbol) so a display is recognisable in a list of names; "No cameras found" → "No sources found";
+"Cycle to Next Camera" → "Cycle to Next Source"; the Auto-Switch submenu header "Cameras in Rotation" →
+"Sources in Rotation" over all sources; the overlay tooltip unchanged; the main menu's *Camera* menu is
+titled **Source**; `AppDelegate.selectCamera(_:)` → `selectSource(_:)`, `toggleRotationMembership`
+looks the source up by `SourceID(rawValue:)`. The Dock menu follows the status menu.
+
+**Auto-Switch** (`AutoSwitchPane.swift`): card "Sources in rotation", rows over `model.sources`
+with the glyph; footnote adds "Screens are out of the rotation until you tick them, and the fallback when
+every source is unticked rotates through the cameras only."
+
+**Shortcuts** (`ShortcutBindings.swift`, `ShortcutsPane.swift`): `ShortcutAction.selectCamera(n)` keeps
+its case name and its stored identifier `camera.n`; `title` "Source n", `detail` "Switch to source n in
+the list order"; `.cycleNext.detail` "Skips overlay sources and screens not in the rotation".
+`shortcutLabel(forCameraAt:)` is renamed `shortcutLabel(forSourceAt:)`.
+
+**Effects**: nothing. **Preferences**: nothing.
+
+State feedback (amends §15.5):
+
+| State | Always visible | Explained / acted on |
+| --- | --- | --- |
+| Screen Recording prompt open while a screen source holds a role | that row's pill "Waiting for Screen Recording"; the status card's neutral pill | answer the prompt; the next activation reads the answer |
+| Screen Recording refused while a screen source holds a role | that row's pill "Screen Recording is off"; preview badge help | row button and the Extension & Status card → Privacy Settings |
+| Picked window/app not found | unavailable row "window not found" / "app not running"; "Overlay N off"-style chip is **not** shown (the layer is enabled, only starved) | *Choose again…* / *Remove* |
+| Display disconnected | unavailable row "not connected" (as a camera) | *Remove*; re-attaches when the display returns |
+| Screen stream stopped from the menu bar | row pill "Stopped from the menu bar"; its held frame is dropped, so a main screen reads *No frames* and an overlay disappears | choosing the role again restarts it |
+| Screen stream stopped because the window closed | held frame dropped as above; the model asks for a content re-match at once, so a window main falls back to a camera within the coalescing second | *Choose again…* / *Remove* on the unavailable row; reopening the window re-attaches |
+
+### 24.11 Persistence
+
+| Key | 2.4 |
+| --- | --- |
+| `SelectedCameraUniqueID` | `SourceID.rawValue`: a bare camera unique ID (as 2.3 wrote it) or `screen:…` |
+| `ExcludedFromRotation` | cameras only, unchanged |
+| `ScreenSourcesInRotation` | new, `[String]` of screen raw IDs that take part in Auto-Switch and ⌃⌘0 |
+| `CameraPresets` | keyed by `SourceID.rawValue`; screen sources gain entries when framed |
+| `GlobalEffectSettings` | `layers[].cameraUniqueID` (JSON key unchanged) holds a `SourceID.rawValue` |
+| `ExpandedCameraID` | `SourceID.rawValue`; `WindowState.expandedSourceID` in code (UI step), key unchanged |
+| `ScreenSources` | new, JSON `[ScreenSource]` — picked windows/apps always; a display only while `showsCursor == false` |
+| `ScreenRecordingRequested` | new, Bool |
+| every other key | unchanged, names untouched |
+
+Reading a 2.4 store with 2.3: a `screen:` selection is not a camera and falls to the fallback; a
+screen layer resolves to no device and shows 2.3's not-connected row — the same degradation every
+2.x version has offered the one before it.
+
+### 24.12 Versioning and README
+
+- `MARKETING_VERSION = 2.4`, `CURRENT_PROJECT_VERSION = 5` in `F1000001000000000000001` and
+  `F1000002000000000000001` only. `F1000005…`/`F1000006…` stay `1.7` / `2`.
+- README (UI step): the opening paragraph says "up to three cameras, displays or windows as
+  picture-in-picture layers"; a new section **Share your screen as a source** after *Building the shot*
+  — displays are listed automatically, *Choose a window or app…* opens the system picker (macOS 15.2+),
+  a screen can be the main picture or an overlay, framing works the same, *Show cursor*, screens stay
+  out of Auto-Switch until ticked, what the unavailable rows mean, that a static screen keeps going out
+  at 30 fps; a **permission note**: Screen Recording is asked for when a screen first gets a role,
+  System Settings ▸ Privacy & Security ▸ Screen Recording, the relaunch quirk, and that nothing is
+  recorded; *The window* names the section *Preview & Sources* and the *Screen Recording* card; the
+  shortcut table says "source 1–9" and "next source"; *Privacy* adds the screen sentence; *What is
+  stored* adds the three keys; the pipeline diagram gains `displays / windows ─► ScreenSourceFeed`;
+  *Versioning* adds 2.4 to the app-only list; *Layout* lists the new files and the renamed ones;
+  *Testing* gains step 13 from §24.13.
+
+### 24.13 Verification additions
+
+Gate: §19.1 after each step, `plutil -lint` after every pbxproj edit, the ID-uniqueness grep, the
+network grep, `git diff --stat -- CamCycleExtension Shared` empty.
+
+Pure-logic script (§19.3 style, compiled with `ScreenSource.swift`, `EffectSettings.swift`,
+`FrameGeometry.swift`, `CaptureFormat.swift`, `Shared/CamCycleConstants.swift`; deleted before the
+step ends):
+
+- `SourceID(rawValue: "0x1424…")` is `.camera` with the same raw value; `"screen:display:ABC"`,
+  `"screen:window:t"`, `"screen:app:com.x"` round-trip through `kind` and back; an unknown
+  `"screen:future:…"` is a `.window` token and never traps; Codable round-trips as a plain string.
+- A literal 2.3 `layers` array decodes with `sourceID == .camera("…")`; encoding writes the key
+  `cameraUniqueID`; the 2.2 `overlay` migration still yields one camera layer.
+- `ScreenSource` round-trips for all three kinds; a record missing `kind` is dropped by the store and
+  the others survive; a display record with `showsCursor == true` is not written.
+- `ScreenStreamPlanner`: main 3456×2234 → 1114×720; main 1440×900 → 1152×720; main 800×1400 → 412×720;
+  a 640×400 window → 640×400 (never upscaled); overlay minimum 320×180 from a 16:10 display → 320×200;
+  minimum 512×288 → 640×400; minimum 320×180 from a 3:1 window 3000×1000 → 640×214 (height coverage
+  forces the next ladder step); every result even.
+- Rotation membership: a screen is out until included; the all-excluded fallback contains cameras only.
+
+API-assumption probe (`Scripts/probe-screencapture.swift`, compile-only here — running it would raise
+the Screen Recording prompt on this machine and cannot be answered): `SCContentFilter.includedWindows`
+under `#available(macOS 15.2, *)` (the SDK's annotation, not the 14.4 this spec first assumed), `SCStreamConfiguration.shouldBeOpaque`/`backgroundColor`,
+`SCContentSharingPickerConfiguration.allowedPickerModes`, `SCStreamFrameInfo.status` extraction,
+`CGDisplayCreateUUIDFromDisplayID`, `SCStreamError.Code.userStopped`. The implementer records which
+compiled; any that does not is a spec correction to make here before the code.
+
+Static checks (§19.4 additions): `grep -rn "cameraUniqueID" CamCycle` → only the `CodingKeys` line in
+`EffectSettings.swift` and `LegacyOverlayLayout`; `grep -rn "CameraCatalog\|CameraRole\|selectedCamera\b\|mainCameraID\|overlayFeedDeviceIDs\|OverlayFrame\b" CamCycle` → empty after the Pipeline step; `grep -rn "CameraCard\|CamerasPane\|selectCamera(" CamCycle` → empty after the UI step; `grep -rn "Privacy_ScreenCapture" CamCycle` → exactly one hit in `SystemSettingsPane.swift`; `MARKETING_VERSION` → `2.4` ×2, `1.7` ×2; the file renames present in all three pbxproj places for each (`PBXFileReference` path, its comment in `PBXBuildFile`, the group child).
+
+Manual acceptance (README step 13): with two displays connected, *Display 1* and *Display 2 (…)*
+appear after the cameras before any permission is granted; choose *Overlay* on Display 2 — the Screen
+Recording prompt appears, the row says it is waiting, allow it (relaunch if the row says so) and the
+desktop appears in the inset, cursor visible; turn *Show cursor* off; leave the desktop still for ten
+seconds and confirm the inset stays; choose *Main* on Display 1 — the preview shows the display at 30 fps
+with nothing moving, the purple indicator is in the menu bar, pan the 16:10 picture up and down;
+*Choose a window or app…* → *Overlay…* → pick a Safari window: it appears bottom-left; resize the window
+and watch the inset keep its aspect; close the window: the row says window not found, the inset goes,
+the layer stays; reopen Safari to the same page: the inset comes back by itself within a few seconds;
+quit and relaunch CamCycle: the window layer re-attaches; Pause: camera lights and the purple indicator
+go out together, Resume brings both back; BRB keeps them; Auto-Switch never lands on a display until it
+is ticked, ⌃⌘0 likewise, ⌃⌘n for a display's position selects it; unplug Display 2: its layer row says
+not connected, plug it back: the inset returns; Extension & Status shows the *Screen Recording* card;
+VoiceOver reads "Display, Display 2 (Studio Display), overlay 1"; Reduce Motion unchanged.
+
+### 24.14 Implementation plan — two steps, each ends with the §19.1 gate green
+
+#### Step 1 — Pipeline (identity, catalog, feeds, engine, model; the existing UI keeps compiling)
+
+**Owns (new):**
+- `CamCycle/Pipeline/ScreenSource.swift` — `A0000043000000000000001` / `B000003F000000000000001`, `Pipeline` group: `SourceID`, `ScreenSource`, `Source`, `ScreenSourceStore` (§24.2).
+- `CamCycle/Pipeline/ScreenSourceFeed.swift` — `A0000044000000000000001` / `B0000040000000000000001`, `Pipeline` group: `ScreenRecordingAccess`, `ScreenTarget`, `FeedRole`, `ScreenStreamPlanner`, `ScreenSourceFeed` (§24.4, §24.5).
+- `CamCycle/AppModel+Screens.swift` — `A0000045000000000000001` / `B0000041000000000000001`, root `CamCycle` group (§24.8).
+- `CamCycle/ScreenSourcePicker.swift` — `A0000046000000000000001` / `B0000042000000000000001`, root `CamCycle` group (§24.9).
+All four appended to `E0000001000000000000001`.
+
+**Owns (renamed):** `CamCycle/CameraCatalog.swift` → `CamCycle/SourceCatalog.swift`; `A0000003000000000000001`'s `path` and the comments on it, on `B0000003000000000000001` and in the `CamCycle` group child list change; no ID changes.
+
+**Owns (modified):**
+- `CamCycle/SourceCatalog.swift` — §24.3 in full.
+- `CamCycle/Pipeline/EffectSettings.swift` — `OverlayLayer.sourceID` with the unchanged coding key; `LegacyOverlayLayout` migration wraps the ID (§24.2).
+- `CamCycle/Pipeline/FrameProcessor.swift` — `SourceFrame`, `FrameInput.overlays`, the stage-5 guard (§24.7).
+- `CamCycle/CaptureEngine.swift` — `FeedTarget`, `FeedSlot`, `SourceSlot`, the held main slot, the clock set, `use`/`useOverlay`/`setShowsCursor`/`setPaused`/`apply` (§24.6).
+- `CamCycle/AppModel.swift` — `SourceRole`, `ResolvedLayer.source`, the published state and components in §24.8, `init`/`start`/`refreshEnvironment`/wording/`diagnosticSummary`; `cameras`, `selectedCamera`, `mainCameraID`, `overlayFeedDeviceIDs`, `CameraRole` removed.
+- `CamCycle/AppModel+Layers.swift`, `CamCycle/AppModel+Effects.swift` — the `Source`-typed signatures, `syncSourceFeeds`, `mainSourceChanged`, `selectedSourceExtent` (§24.8).
+- `CamCycle/AppModel+Shortcuts.swift` — `shortcutLabel(forSourceAt:)`.
+- `CamCycle/Shortcuts/ShortcutBindings.swift` — `ShortcutAction` titles/details (§24.10); identifiers unchanged.
+- `CamCycle/SystemSettingsPane.swift` — `openScreenRecordingPrivacy()`.
+- `CamCycle/AppDelegate.swift` — `selectSource(_:)`, `toggleRotationMembership` by `SourceID`; the picker observers need nothing here.
+- **Compile fixes only** in views (mechanical; Step 2 rewrites them): `CameraCard.swift` keeps `device: AVCaptureDevice` and wraps it once as `private var source: Source { Source(device) }` for every model call; `CamerasPane.swift` builds rows from `model.sources.compactMap(\.device)` for now and `ResolvedLayer.source?.device`; `PreviewInsets.swift` and `PreviewPanel.swift` read `resolved.source != nil` and `selectedSource?.displayName`; `SidebarView.swift`, `StatusMenuBuilder.swift`, `AutoSwitchPane.swift` iterate `model.sources.compactMap(\.device)` / `model.sources` and call the `Source`-typed model methods; `ExtensionStatusPane.swift` unchanged. A screen source therefore already works end to end through the status menu (it lists every source) while the shot page still lists cameras only.
+- `CamCycle.xcodeproj/project.pbxproj` — the sixteen entries for the four new files, the rename; **not** the versions.
+
+**Does not touch:** `CamCycle/Pipeline/CameraFeed.swift`, `CaptureFormat.swift`, `CardRenderer.swift`, `PipelineHealth.swift`, `PreviewRelay.swift`, `PersonSegmenter.swift`, `FrameTicker.swift`, `LatestValue.swift`, `FrameGeometry.swift`; `AppSection.swift`, `WindowState.swift`, `MainMenu.swift`, `EffectsPane.swift`, `ShortcutsPane.swift`; versions; README; `docs/`; the extension; `Shared/`.
+
+**Exit criteria:** gate green with zero warnings and the broader `warning:` grep empty; the §24.13 script passes and is deleted; the probe compiles and its findings are recorded under "Delivered" here; a 2.3 defaults suite (a pasted `GlobalEffectSettings` blob, `SelectedCameraUniqueID`, `CameraPresets`, `ExpandedCameraID`) loads with every camera layer, selection and preset intact; the status menu lists displays after the cameras with no permission granted, selecting one raises the prompt exactly once and never spins; Pause stops every session and every stream (read `CaptureEngine.setPaused` and `SourceSlot.setPaused`); BRB touches no feed; `git diff --stat -- CamCycleExtension Shared` empty.
+
+Seams handed to Step 2: `model.sources`, `selectedSource`, `screenRecordingAccess`, `screenFeedStates`, `sourcePickerError`, `supportsWindowSources`, `role(of:)`/`roleChoice(of:)`/`roleUnavailableReason(_:for:)`/`setRole(_:for:)` over `Source`, `presentSourcePicker(role:)`, `rechooseSource(_:)`, `removeScreenSource(_:)`, `setShowsCursor(_:for:)`, `requestScreenRecordingAccess()`, `availabilityNote(for:)`, `screenFeedDescription(for:)`, `screenRecordingDescription`, `needsRelaunchForScreenRecording`, `feedSlot(for:)`, `Source.symbolName`/`kindDescription`, `SystemSettingsPane.openScreenRecordingPrivacy()`, `selectSource(_:)`/`selectSource(at:)`, `shortcutLabel(forSourceAt:)`.
+
+**Delivered (Step 1).** Gate green, zero errors, zero Swift warnings; `plutil -lint` OK; the §24.13
+static greps pass (`cameraUniqueID` survives only in `EffectSettings.swift` as the coding key and the
+2.2 legacy struct; the old names are gone; one `Privacy_ScreenCapture` hit); `git diff --stat --
+CamCycleExtension Shared` empty; the pure-logic script ran against the real `ScreenSource.swift`,
+`ScreenSourceFeed.swift`, `EffectSettings.swift` and `SourceCatalog.swift` and every §24.13 check
+passed (the 2.3 `layers` literal decodes as camera IDs and re-encodes under `cameraUniqueID`, the 2.2
+`overlay` still migrates, all three record kinds round-trip, a malformed record is dropped alone, a
+default display record is not written, every planner figure matches, screens are out of the rotation
+until included). Where the implementation had to correct this section, the correction is recorded
+here and wins over the paragraph above it:
+
+- **Picker availability is macOS 15.2, not 14.4.** The probe was the build itself: the macOS 26.5 SDK
+  annotates `SCContentFilter.includedWindows`/`includedApplications`/`includedDisplays`
+  `API_AVAILABLE(macos(15.2))`; `style` and `contentRect` are 14.0, `shouldBeOpaque` 14.0,
+  `backgroundColor` unversioned, `capturesAudio` 13.0, `SCStreamErrorUserStopped` 12.3, the three
+  `SCContentSharingPickerConfiguration` properties unversioned (14.0 with the class). §24.0, §24.1,
+  §24.8, §24.9, §24.10, §24.12 and §24.15 are amended in place. `ScreenSourcePicker` is therefore an
+  ordinary macOS 14 class — a stored property cannot carry `@available` — with the 15.2 check inside
+  `supportsNamedContent` and `outcome(for:)`; below 15.2 the picker is never presented.
+- **`ScreenSourcePicker.Outcome.picked` carries a `ScreenMatch`** (`enum ScreenMatch { case window(SCWindow), application(SCRunningApplication) }`,
+  in `SourceCatalog.swift`): the catalog's `add(_:matching:)` and `replaceTarget(of:with:matching:)`
+  seed the match, so a freshly picked window is available and its filter buildable before the next
+  content fetch confirms it, instead of being listed unavailable for a moment.
+- **The catalog owns the store.** `SourceCatalog(store: ScreenSourceStore = ScreenSourceStore())`;
+  `AppModel` has no `screenStore` and reaches permission state through `catalog.requestScreenRecordingAccess()`
+  / `refreshScreenRecordingAccess()`. The three `NSWorkspace` observers live in the catalog's `init`
+  next to the display and camera observers, not in `AppModel.start()`.
+- **`onShareableContentChange`.** A display filter needs an `SCDisplay`, which exists only after the
+  first `SCShareableContent` fetch, and that fetch changes nothing the `$sources` publisher can see.
+  The catalog therefore fires `onShareableContentChange` after every successful fetch and the model
+  runs `syncSourceFeeds()` from it. `screenPixelSize(for:)` on the catalog is what
+  `selectedSourceExtent` reads.
+- **`Source ==`** also compares `displayName` and the `ScreenSource` record, so a renamed display, a
+  re-chosen window or a cursor toggle publishes a new list; without that, SwiftUI would not redraw
+  the row.
+- **`feedTarget(for:)` answers nil for a camera until camera access is granted**, which is what lets
+  `syncSourceFeeds()` run in `init` (2.3 called `capture.use` only from `start()`); the access
+  callback's `syncSourceFeeds()` hands the camera over once. `syncMainFeed()` is the main slot's half of
+  `syncSourceFeeds()` and the only caller of `capture.use`; `mainSourceChanged` ends in
+  `syncSourceFeeds()` rather than calling `capture.use` itself, which keeps the 2.3 order (overlays
+  release first, then main opens).
+- **Retry policy, made precise.** `syncSourceFeeds()` re-hands a target whose slot is
+  `.stopped(.needsPermission | .needsRelaunch | .contentGone | .failed)` even when the identity is
+  unchanged — so a refresh trigger retries those, and only those. `.userStopped` (the menu-bar *Stop
+  sharing*) is restarted only by an explicit act: choosing the source's current role again, or
+  selecting the already-selected main source, both through `restartScreenFeedIfUserStopped(_:)`.
+  `screenFeedStateChanged(_:at:)` records the state and the moment a start began;
+  `screenFeedNotDelivering(at:)` times a `.starting` out after two seconds; a `.stopped(.released)`
+  report is dropped so an absent entry keeps meaning "no screen here".
+- **Pause drops the stream and resume rebuilds it.** Restarting a stopped `SCStream` is not something
+  the API documents, so `setPaused(false)` goes through the same `restart()` as `use(_:)`. The stream
+  calls run on one serial task chain per feed with a generation counter: a start that completes for a
+  superseded intent stops what it started, so two streams never run for one slot and none is leaked.
+- **Window resizes are measured from the window list, not the frame info.** `SCStreamFrameInfo.contentRect`
+  supplies only the aspect (its units are not worth depending on); when the aspect drifts more than 2 %
+  from the configured stream, at most twice a second, the feed reads the window's bounds with
+  `CGWindowListCopyWindowInfo` for its `windowID`, scales by the backing scale of the screen under
+  the window's centre (`NSScreen.backingScale(atWindowServerPoint:)`, shared with the catalog), and
+  `updateConfiguration`s. `ScreenTarget` carries `windowID` for that.
+- **A display target's identity includes its pixel size** (`…#<displayID>@WxH`), so a resolution or
+  scale change restarts the stream that was sized from it; a window's identity is still `…#<windowID>`.
+- **Display capture excludes CamCycle's own windows** (`SCContentFilter(display:excludingApplications:exceptingWindows:)`
+  with the app's own `SCRunningApplication`): the preview showing the preview is the same feedback loop
+  the picker's `excludedBundleIDs` avoids.
+- **`FeedTarget.isScreen`** exists alongside `sourceID`/`identity`; `SourceFrame` lives in
+  `FrameProcessor.swift` where `OverlayFrame` was, since it is the processor's input type.
+- **The planner's overlay default** — before `apply` has said how big the inset is — is the smallest
+  16:9 step (320×180), not 320×320, so an untold overlay from a 16:10 display plans 320×200.
+- **Compile-only view fixes** went slightly past the letter of the list where the letter would have
+  been wrong: `StatusMenuBuilder` lists every source and disables an unavailable one, `AutoSwitchPane`
+  iterates `Source`s, `CamerasPane` still shows only cameras and camera-less layer placeholders (a
+  screen layer is not listed there until Step 2), `CameraCard` wraps its device as `Source(device)`.
+  `PreviewPanel`'s `.noCamera` case and every "camera" string in the views are Step 2's.
+
+#### Step 2 — UI (the shot page, the picker row, the status card, wording, versions, docs)
+
+**Owns (renamed):** `CamCycle/Window/CameraCard.swift` → `SourceCard.swift` (`A0000040000000000000001`), `CamCycle/Window/CamerasPane.swift` → `SourcesPane.swift` (`A0000032000000000000001`); path and comments in place, no ID changes.
+
+**Owns (modified):**
+- `CamCycle/Window/SourcesPane.swift`, `CamCycle/Window/SourceCard.swift` — §24.10 in full (rows over `Source`, unavailable rows, the picker row, *Show cursor*, accessibility).
+- `CamCycle/Window/ExtensionStatusPane.swift` — the *Screen Recording* card.
+- `CamCycle/Window/PreviewPanel.swift`, `PreviewInsets.swift`, `SidebarView.swift`, `StatusMenuBuilder.swift`, `MainMenu.swift`, `AutoSwitchPane.swift`, `ShortcutsPane.swift`, `AppSection.swift` (title/subtitle), `WindowState.swift` (`expandedSourceID`, key unchanged), `MainWindowView.swift` (`SourcesPane`) — wording and the `Source`-typed rows per §24.10.
+- `CamCycle.xcodeproj/project.pbxproj` — the two renames; `MARKETING_VERSION = 2.4`, `CURRENT_PROJECT_VERSION = 5` in `F1000001…`/`F1000002…` only.
+- `README.md` — §24.12.
+- `docs/ARCHITECTURE.md` — the "Delivered" notes under §24.14 and any signature the implementation had to correct, recorded here the way §22.14 records the 2.3 corrections.
+
+**Does not touch:** anything under `CamCycle/Pipeline/`, `CaptureEngine.swift`, `SourceCatalog.swift`, `AppModel*.swift`, `ScreenSourcePicker.swift`, `AppDelegate.swift`, `Dialogs.swift`, the extension, `Shared/`. If a seam is missing, the fix is recorded here and made in that file as a one-line, documented exception rather than worked around in a view.
+
+**Exit criteria:** gate green with zero warnings; *Preview & Sources* lists cameras, displays and picked sources with the right glyphs, the picker row last; unavailable rows offer *Choose again…* / *Remove* per kind; *Show cursor* appears only on screen rows; the *Screen Recording* card and every "Open Privacy Settings…" deep link open the right pane; menus and the sidebar say "source" wherever they mean it; the §24.13 static checks pass; README accurate; `git diff --stat -- CamCycleExtension Shared` empty.
+
+**Delivered (Step 2).** Gate green, zero errors, zero Swift warnings, the broader `warning:` grep
+empty; `plutil -lint` OK; both renames present in all three pbxproj places under their existing IDs;
+`MARKETING_VERSION = 2.4` / `CURRENT_PROJECT_VERSION = 5` on `F1000001…`/`F1000002…` only, the
+extension's `1.7` / `2` untouched; `git diff --stat -- CamCycleExtension Shared` empty; the network
+grep and the ID-uniqueness grep empty; `Privacy_ScreenCapture` has its one hit. README carries the
+§24.12 list in full. Where the implementation refined or had to correct §24.10, the record is here
+and wins over the paragraph above it:
+
+- **Two one-line exceptions outside the view files, both naming only.** `AppModel+Layers.swift`:
+  `overlayLimitReason` lost its `private` so the picker row's *Overlay…* chip can carry the same
+  "three overlays are the limit" tooltip as a source row — the row has no `Source` to ask
+  `roleUnavailableReason(_:for:)` about, and duplicating the parked-slot sentence in a view would
+  drift. `AppDelegate.swift`: `cycleCamera()` → `cycleSource()` and `menus.cameraMenuItems()` →
+  `sourceMenuItems()`, because the builder's method was renamed with the menu it fills and an
+  `@objc` selector that says "camera" for a source-cycling action would be the kind of
+  file-versus-name disagreement §24.1 renames files to avoid. No behaviour changed in either file.
+- **Rows.** `SourcesPane` builds `[Row]` with four cases — `.source(Source, position:)`,
+  `.unavailableLayer(ResolvedLayer)`, `.unavailableSource(Source)` (a picked source with no role
+  that cannot be found, listed so it can be re-chosen or removed) and `.picker` — IDs being the
+  source's raw ID (`resolved.id` for a layer row, `"picker"` for the last), animated on the ID
+  array as in 2.3. The main source is always a full `SourceCard` even in the frame where it has
+  just become unavailable, because the catalog's fallback moves the main role to a camera on the
+  same refresh. One `UnavailableRow` view serves every kind: glyph, "Overlay N — *name* — window
+  not found" / "… — app not running" / "… — camera not connected" / "… — display not connected"
+  (the name is omitted when the catalog no longer lists the source, since it went with it), a
+  warning pill from `availabilityNote(for:)` ("Not connected" / "Not found" / "Not running" when
+  there is no listed source to ask), *Choose again…* for a picked source only (`rechooseSource`),
+  *Remove* (`removeLayer(at:)`) for a layer row and *Remove source* (`removeScreenSource`) for a
+  role-less picked source, each with a kind-specific tooltip.
+- **Picker row.** Glyph `plus.rectangle.on.rectangle`, the row a plain-style button for
+  `presentSourcePicker(role: nil)`, *Main…* / *Overlay…* `ChoiceChip`s for the roles; the whole
+  control disabled and dimmed below macOS 15.2 with the footnote the spec words; when access is not
+  granted, the footnote "Sharing a window needs Screen Recording access." with *Open Privacy
+  Settings…* (the row itself still prompts through the model, so a first press raises the system
+  dialog); `sourcePickerError` under it in the danger colour. The footnote is inset by
+  `SourceCard.noteInset`, which became internal for that one reader.
+- **Screen status on a `SourceCard`.** The "Screen Recording is off" / "Relaunch CamCycle to
+  finish…" pill with its *Open Privacy Settings…* button, and failing that the
+  `screenFeedDescription(for:)` pill ("Window closed", "Stopped from the menu bar", …), sit under
+  the header at the note inset — always visible, like the disabled-layer note — for a screen that
+  holds a drawing role (`feedSlot(for:)` non-nil). The 2.3 "Not delivering video" pill in the
+  overlay controls is therefore kept for camera layers only; a screen layer's state is already on
+  the header. `layerNotDelivering(at:)` still covers both for anything that reads it.
+- **Expanded controls.** *Framing — saved for this source*, *Reset this source*; the Rotation row's
+  detail is "Turn the picture in 90° steps." for a screen and the 2.3 mounting sentence for a
+  camera; *Show cursor* (`SettingRow`, switch bound to `source.screen?.showsCursor` →
+  `setShowsCursor(_:for:)`) follows *Mirror image* in both the main and the overlay controls, for a
+  screen source only. The *In rotation* checkbox's help is the spec sentence on a screen row and
+  empty on a camera row.
+- **Accessibility label.** "Camera 2, Desk View, main source" keeps the `⌃⌘n` digit for a camera,
+  as 2.3 did; a screen is "Display, Display 2 (Studio Display), overlay 1" — `kindDescription`
+  alone, since a display's name already carries its number and "Display 3, Display 2 (…)" would
+  read as two things. The unavailable row's label is kind, name (when listed), overlay N, problem.
+- **Preview.** `.noSource` / "No source" / "no source connected"; the LIVE badge's help is
+  `availabilityNote(for:) ?? screenFeedDescription(for: .main) ?? ""` while the main source is a
+  screen — the permission sentence first, then the stream state — and empty otherwise; the paused
+  card says "cameras and screens released". `PreviewInsets` needed only its comment: it already
+  filtered on `resolved.source?.isAvailable == true` after Step 1.
+- **Menus.** Every source item, in the status, Dock and Source menus and in *Sources in Rotation*,
+  carries its `symbolName` as a 16 × 16 pt template image (`NSImage.isTemplate`, `size` set) so it
+  takes the menu's text colour in both appearances; the Pause tooltip says "every camera and
+  screen so the indicator lights go out", the BRB tooltip "the sources stay on".
+- **Auto-Switch pane.** Rows carry the glyph; an unavailable picked source shows "not found ·
+  skipped" beside its checkbox, since `advance(through:skipping:)` passes it over; the footnote is
+  the 2.3 sentence plus the spec's screen sentence.
+- **Wording beyond the list.** `EffectsPane` (header comment, Colour card subtitle "Applied to the
+  main picture…"), `BeRightBackEditor` (comment; footnote "Your sources stay on…"),
+  `PreferencesPane` (*Reset effects* detail names "the main source's framing"), `MainWindowView`
+  (the Effects header's help) and `ShortcutsPane` (*Quit* "Releases the cameras and screens")
+  said "camera" where they meant source. `AppSection.cameras` keeps its case name — the raw value
+  is what `LastSection` stores — with a comment saying so.
+- **§24.13's `selectCamera(` grep** cannot be empty: `ShortcutAction.selectCamera(Int)` keeps its
+  case name and stored identifier by §24.10's own rule, so the check was run as
+  `grep -rn "CameraCard\|CamerasPane\|expandedCameraID\|cameraMenuItems\|cycleCamera" CamCycle`,
+  which is empty (the two `virtualCameraCard` matches are the 2.0 *Virtual camera* card).
+
+**Review corrections (after Step 2).** A code review of the branch found the following, each fixed
+in place and recorded where the paragraph above already describes the mechanism; this list is the
+index. Gate green with zero Swift warnings after each; nothing under `CamCycleExtension/` or
+`Shared/` touched; every existing key still decodes.
+
+- **A stopped stream no longer keeps its last frame on the air** (§24.6). `CaptureEngine` clears
+  `heldMain` / the overlay slot on any `.stopped` report; the model asks for a content re-match on
+  `.running` → `.stopped(.contentGone)`. The earlier "its last frame keeps going out" was a privacy
+  defect for the system's *Stop Sharing*.
+- **Auto-Switch and ⌃⌘0 cannot land on a screen that cannot be captured** (§24.3, §24.4).
+  `canCapture` gates `rotationSources` and `selectNext`; `setRotation(true, for: screen)` prompts.
+- **The saved main selection is restored** (§24.3). The key is read before the first refresh; a
+  picked source restores as pending until the first content fetch; the fallback rule runs on every
+  rebuild.
+- **`selectSource` refuses an unavailable source** (§24.8) before resuming or stopping the rotation;
+  the never-called `SourceCatalog.select(index:)` is gone, so the rule lives in one place.
+- **The permission UI does not say *Denied* while the prompt is open** (§24.4). A first request that
+  returns false keeps `.notDetermined`; `availabilityNote` says *Waiting for Screen Recording* for
+  it and *Screen Recording is off* for `.denied`; `.stopped(.needsPermission)`'s pill uses the
+  refusal wording, since it is reachable only in the revocation race.
+- **An available picked source can be removed** (§24.10): `SourceCard`'s context menu and the
+  *Off* row's trash button.
+- **The *No frames* badge carries the screen's reason** (§24.10), the same text as the row.
+- **The unavailable row states the problem once** (§24.10): the name in the title, the problem in
+  the pill.
+
+### 24.15 Risks and their mitigations
+
+- **Screen Recording after a grant may need a relaunch.** Surfaced as `.needsRelaunch` with a row that says so (§24.4); never retried in a loop.
+- **`SCStream` behaviour on a fully occluded or minimised window** (`.blank` frames, or no frames) leaves the last real frame on the air, which is what a viewer would expect of a shared window; the row cannot tell "still" from "hidden" and does not pretend to.
+- **A picker filter on macOS 14.0–15.1 cannot be named.** Window/app sources are gated to 15.2 and the row says so; displays are unaffected.
+- **ID assumptions:** `CGDisplayCreateUUIDFromDisplayID` returns nil for a display that vanished between `NSScreen` enumeration and the call; such a display is skipped this refresh and picked up on the next. Two displays with the same UUID cannot happen; a mirrored set shares one `NSScreen`.
+- **Privacy:** a screen never enters a rotation, a cycle or a fallback by default (§24.1); a screen main source is restored at launch only because the user selected it, and the system's purple indicator is on whenever a stream runs. The window/app picker is the system's own, so CamCycle never enumerates window titles into its UI.
+- **Memory:** BGRA at 1280×720 is 3.7 MB per frame; with `queueDepth = 5` and one held frame that is ≈ 22 MB per running screen feed, IOSurface-backed and zero-copy into CoreImage. Three overlay screens at 640 wide add ≈ 4 MB each.
+- **Fill framing of non-16:9 screens** crops; pan and fit mode cover it today, and a per-source letterbox switch (generalising `sidewaysFraming`) is the follow-up, kept out of 2.4 so no existing camera preset changes meaning.
+- **Hand-edited pbxproj**: four additions and three renames; `plutil -lint` and the uniqueness grep after every edit, the build as the real check.

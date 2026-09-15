@@ -3,7 +3,7 @@ import AppKit
 /// The menu bar menu, built in code.
 ///
 /// Built here rather than from a nib or a SwiftUI `commands` block so the
-/// Camera menu can carry the same ⌃⌘ combinations as the global shortcuts:
+/// Source menu can carry the same ⌃⌘ combinations as the global shortcuts:
 /// Carbon consumes the keystroke first, so nothing fires twice, and if a
 /// global registration ever fails the menu item still works while CamCycle
 /// is in front.
@@ -14,7 +14,7 @@ enum MainMenu {
         main.addItem(wrap(appMenu(target)))
         main.addItem(wrap(fileMenu()))
         main.addItem(wrap(editMenu()))
-        main.addItem(wrap(cameraMenu(target)))
+        main.addItem(wrap(sourceMenu(target)))
         main.addItem(wrap(viewMenu(target)))
         let window = windowMenu(target)
         main.addItem(wrap(window))
@@ -59,9 +59,9 @@ enum MainMenu {
         return menu
     }
 
-    /// Populated on open by the delegate, from the model's current cameras.
-    private static func cameraMenu(_ target: AppDelegate) -> NSMenu {
-        let menu = NSMenu(title: "Camera")
+    /// Populated on open by the delegate, from the model's current sources.
+    private static func sourceMenu(_ target: AppDelegate) -> NSMenu {
+        let menu = NSMenu(title: "Source")
         menu.autoenablesItems = false
         menu.delegate = target
         return menu

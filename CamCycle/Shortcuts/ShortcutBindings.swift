@@ -15,7 +15,9 @@ enum ShortcutAction: Hashable, Codable, CaseIterable, Sendable {
     case togglePause
     case toggleBeRightBack
 
-    /// Cameras 1–9 first, in the order the Shortcuts pane lists them.
+    /// Sources 1–9 first, in the order the Shortcuts pane lists them. The
+    /// case and its stored identifier keep their camera spelling so saved
+    /// tables still decode.
     static let allCases: [ShortcutAction] =
         (1...9).map(ShortcutAction.selectCamera) + [.cycleNext, .toggleAutoSwitch, .togglePause, .toggleBeRightBack]
 
@@ -36,8 +38,8 @@ enum ShortcutAction: Hashable, Codable, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .selectCamera(let position): return "Camera \(position)"
-        case .cycleNext: return "Cycle to next camera"
+        case .selectCamera(let position): return "Source \(position)"
+        case .cycleNext: return "Cycle to next source"
         case .toggleAutoSwitch: return "Auto-Switch"
         case .togglePause: return "Pause sharing"
         case .toggleBeRightBack: return "Be Right Back"
@@ -46,10 +48,10 @@ enum ShortcutAction: Hashable, Codable, CaseIterable, Sendable {
 
     var detail: String {
         switch self {
-        case .selectCamera(let position): return "Switch to camera \(position) in the list order"
-        case .cycleNext: return "Skips overlay cameras"
+        case .selectCamera(let position): return "Switch to source \(position) in the list order"
+        case .cycleNext: return "Skips overlay sources and screens not in the rotation"
         case .toggleAutoSwitch: return "Start or stop the rotation"
-        case .togglePause: return "Release every camera"
+        case .togglePause: return "Release every camera and screen"
         case .toggleBeRightBack: return "Show or hide your card"
         }
     }

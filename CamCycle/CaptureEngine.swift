@@ -6,15 +6,136 @@ import os.log
 
 private let log = Logger(subsystem: CamCycleConstants.appBundleIdentifier, category: "capture")
 
-/// Coordinates the frame pipeline: the main camera feed, one feed per overlay
-/// layer slot, the effects chain, the segmenter, the preview relay and the Be
-/// Right Back clock, all meeting on one processing queue.
+/// What a slot is asked to capture: a camera, or a screen with the filter
+/// the catalog built for it.
+enum FeedTarget {
+    case camera(AVCaptureDevice)
+    case screen(ScreenTarget)
+
+    var sourceID: SourceID {
+        switch self {
+        case .camera(let device): return .camera(device.uniqueID)
+        case .screen(let target): return target.sourceID
+        }
+    }
+
+    /// What must differ for the model to hand the slot a new target: a
+    /// camera's unique ID; a screen's raw ID plus the window, display or
+    /// bundle its filter was built from, so a re-matched window restarts.
+    var identity: String {
+        switch self {
+        case .camera(let device): return device.uniqueID
+        case .screen(let target): return target.identity
+        }
+    }
+
+    var isScreen: Bool {
+        if case .screen = self { return true }
+        return false
+    }
+}
+
+enum FeedSlot: Hashable {
+    case main
+    case overlay(Int)
+}
+
+/// One role's feeds: a camera feed and a screen feed, of which at most one
+/// runs. Switching kinds hands the other `nil` first, so a camera is released
+/// before a stream starts and a stream is stopped before a camera opens. The
+/// camera path is the one that was measured for 2.3; the slot only wraps it.
+final class SourceSlot {
+
+    private enum Kind {
+        case none, camera, screen
+    }
+
+    private let camera: CameraFeed
+    private let screen: ScreenSourceFeed
+    /// Which feed was last given a target; the other is already idle, so
+    /// only this one needs telling when the target goes away.
+    private var active: Kind = .none
+
+    /// Camera frames arrive on the delivery queue with `isHeld == false`;
+    /// screen frames on the screen queue with `isHeld == true`. Set once
+    /// before the first `use(_:)`.
+    var onFrame: ((SourceFrame) -> Void)? {
+        didSet {
+            let onFrame = onFrame
+            camera.onFrame = { buffer, uniqueID, captureTime in
+                onFrame?(SourceFrame(buffer: buffer, sourceID: .camera(uniqueID), hostTime: captureTime, isHeld: false))
+            }
+            screen.onFrame = onFrame
+        }
+    }
+
+    /// Main thread.
+    var onScreenStateChange: ((ScreenSourceFeed.State) -> Void)? {
+        didSet { screen.onStateChange = onScreenStateChange }
+    }
+
+    init(
+        name: String, sessionQueueLabel: String, screenQueueLabel: String, role: FeedRole,
+        deliveryQueue: DispatchQueue, preferredPreset: AVCaptureSession.Preset?
+    ) {
+        camera = CameraFeed(
+            name: name, sessionQueueLabel: sessionQueueLabel, deliveryQueue: deliveryQueue,
+            preferredPreset: preferredPreset)
+        screen = ScreenSourceFeed(name: name, queueLabel: screenQueueLabel, role: role)
+    }
+
+    func use(_ target: FeedTarget?) {
+        switch target {
+        case .camera(let device):
+            if active == .screen { screen.use(nil) }
+            active = .camera
+            camera.use(device)
+        case .screen(let screenTarget):
+            if active == .camera { camera.use(nil) }
+            active = .screen
+            screen.use(screenTarget)
+        case nil:
+            switch active {
+            case .camera: camera.use(nil)
+            case .screen: screen.use(nil)
+            case .none: break
+            }
+            active = .none
+        }
+    }
+
+    /// Both feeds; each ignores a value it already has.
+    func setMinimumDimensions(_ dimensions: CMVideoDimensions) {
+        camera.setMinimumDimensions(dimensions)
+        screen.setMinimumDimensions(dimensions)
+    }
+
+    func setShowsCursor(_ shows: Bool) {
+        screen.setShowsCursor(shows)
+    }
+
+    func setPaused(_ paused: Bool) {
+        camera.setPaused(paused)
+        screen.setPaused(paused)
+    }
+
+    func stop() {
+        camera.stop()
+        screen.stop()
+    }
+}
+
+/// Coordinates the frame pipeline: the main slot, one slot per overlay
+/// layer, the effects chain, the segmenter, the preview relay and the clock
+/// that stands in for a camera when the main picture has none — the Be Right
+/// Back card, or a screen whose stream delivers only on change — all meeting
+/// on one processing queue.
 ///
-/// There is still exactly one hop between a camera frame and the sink. Every
-/// stage runs synchronously on the processing queue or hands its result over
-/// through a latest-wins slot; nothing is queued between stages, so latency is
-/// bounded at one render and a slow render makes AVFoundation drop the next
-/// frame rather than letting a backlog build.
+/// There is still exactly one hop between a frame and the sink. Every stage
+/// runs synchronously on the processing queue or hands its result over
+/// through a latest-wins slot; nothing is queued between stages, so latency
+/// is bounded at one render and a slow render makes the producer drop the
+/// next frame rather than letting a backlog build.
 ///
 /// Main-thread API. Everything that touches the processor is dispatched onto
 /// the processing queue, which is what lets the processor stay lock-free.
@@ -25,11 +146,11 @@ final class CaptureEngine {
     private let processingQueue = DispatchQueue(label: "dev.arlint.CamCycle.frames", qos: .userInitiated)
     private let overlayFrameQueue = DispatchQueue(label: "dev.arlint.CamCycle.frames.overlay", qos: .userInitiated)
 
-    private let mainFeed: CameraFeed
+    private let mainSlot: SourceSlot
     /// One per layer slot, created up front: three idle sessions cost nothing,
-    /// and keying by slot means reordering layers hands devices to different
+    /// and keying by slot means reordering layers hands sources to different
     /// slots rather than shuffling feeds around.
-    private let overlayFeeds: [CameraFeed]
+    private let overlaySlotFeeds: [SourceSlot]
     private let processor = FrameProcessor()
     private let health = PipelineHealth()
     private let segmenter: PersonSegmenter
@@ -37,9 +158,12 @@ final class CaptureEngine {
     private var ticker: FrameTicker?
 
     private let settingsSlot = LatestValue(EffectSettings())
-    /// The latest frame from each slot's camera; the slots are never
+    /// The latest frame from each slot's source; the slots are never
     /// synchronised with one another.
-    private let overlaySlots: [LatestValue<OverlayFrame?>]
+    private let overlaySlots: [LatestValue<SourceFrame?>]
+    /// The main slot's last held frame, when the main source is a screen.
+    /// A lock like the overlay slots: the screen queue writes, the ticker reads.
+    private let heldMain = LatestValue<SourceFrame?>(nil)
 
     /// Sent with every frame. Built from the same constants as the format the
     /// extension advertises, so the two are identical rather than merely
@@ -47,45 +171,76 @@ final class CaptureEngine {
     /// extension the advertised description does not have.
     private lazy var formatDescription = CamCycleConstants.makeFormatDescription()
 
+    /// Main thread; set once by the model.
+    var onScreenFeedStateChange: ((FeedSlot, ScreenSourceFeed.State) -> Void)?
+
+    /// Why the clock is running. It ticks while the set is non-empty.
+    private enum ClockNeed: Hashable {
+        case beRightBack, heldMain
+    }
+
     // Confined to the processing queue.
     private var applied = EffectSettings()
     private var isPaused = false
+    private var mainSourceID: SourceID?
+    private var clockNeeds: Set<ClockNeed> = []
 
     init(sink: VirtualCameraSink) {
         self.sink = sink
         segmenter = PersonSegmenter(health: health)
-        mainFeed = CameraFeed(
+        mainSlot = SourceSlot(
             name: "main", sessionQueueLabel: "dev.arlint.CamCycle.session",
+            screenQueueLabel: "dev.arlint.CamCycle.screen.main", role: .main,
             deliveryQueue: processingQueue, preferredPreset: nil)
         // Each overlay feed is told its inset's size by `apply` and runs the
         // smallest 16:9 format that covers it; 720p is the fallback for a
         // camera with no such format, because VGA would crop the field of view.
-        let slots = (0..<OverlayLayer.maximumCount).map { _ in LatestValue<OverlayFrame?>(nil) }
+        let slots = (0..<OverlayLayer.maximumCount).map { _ in LatestValue<SourceFrame?>(nil) }
         overlaySlots = slots
         // Read outside the closure: capturing `self` is not allowed until
         // every stored property is set.
         let deliveryQueue = overlayFrameQueue
-        overlayFeeds = (0..<OverlayLayer.maximumCount).map { slot in
-            CameraFeed(
+        overlaySlotFeeds = (0..<OverlayLayer.maximumCount).map { slot in
+            SourceSlot(
                 name: "overlay \(slot + 1)", sessionQueueLabel: "dev.arlint.CamCycle.session.overlay.\(slot)",
+                screenQueueLabel: "dev.arlint.CamCycle.screen.overlay.\(slot)", role: .overlay,
                 deliveryQueue: deliveryQueue, preferredPreset: .hd1280x720)
         }
 
-        mainFeed.onFrame = { [weak self] buffer, _, captureTime in self?.handleMainFrame(buffer, capturedAt: captureTime) }
+        // A camera frame is handled where it arrives, on the processing
+        // queue; a held frame is stored for the ticker to draw.
+        mainSlot.onFrame = { [weak self] frame in
+            guard let self else { return }
+            if frame.isHeld {
+                self.heldMain.store(frame)
+            } else {
+                self.handleMainFrame(frame)
+            }
+        }
+        // A stream that stops for any reason takes its held frame with it:
+        // once macOS has told the user sharing stopped, or the window has
+        // closed, the last picture must not keep going out. The feed has
+        // already cut the stream off before it reports, so no later frame of
+        // that stream can land after the clear; the slots are locks, so
+        // storing from the main thread is safe.
+        mainSlot.onScreenStateChange = { [weak self] state in
+            guard let self else { return }
+            if case .stopped = state { self.heldMain.store(nil) }
+            self.onScreenFeedStateChange?(.main, state)
+        }
         // Each delegate does nothing but store into its own slot, which is
-        // why one delivery queue for all three is enough. The frame carries
-        // its camera so the processor can tell a late frame from the slot's
-        // previous camera apart from the layer's.
-        for (feed, slot) in zip(overlayFeeds, slots) {
-            feed.onFrame = { [slot] buffer, cameraUniqueID, _ in
-                slot.store(
-                    OverlayFrame(
-                        buffer: buffer, cameraUniqueID: cameraUniqueID,
-                        hostTime: CMClockGetTime(CMClockGetHostTimeClock())))
+        // why one delivery queue for all three cameras is enough. The frame
+        // carries its source so the processor can tell a late frame from the
+        // slot's previous source apart from the layer's.
+        for (index, (feed, slot)) in zip(overlaySlotFeeds, slots).enumerated() {
+            feed.onFrame = { [slot] frame in slot.store(frame) }
+            feed.onScreenStateChange = { [weak self, slot] state in
+                if case .stopped = state { slot.store(nil) }
+                self?.onScreenFeedStateChange?(.overlay(index), state)
             }
         }
         ticker = FrameTicker(queue: processingQueue, frameRate: CamCycleConstants.frameRate) { [weak self] in
-            self?.emitBeRightBackFrame()
+            self?.emitClockedFrame()
         }
     }
 
@@ -110,37 +265,65 @@ final class CaptureEngine {
         }
     }
 
-    // MARK: Cameras
+    // MARK: Sources
 
-    func use(_ device: AVCaptureDevice?) {
-        // A mask of the previous camera's frame would cut a silhouette out of
-        // the wrong picture.
-        processingQueue.async { self.segmenter.clear() }
-        mainFeed.use(device)
+    /// Gives the main slot a source, or with nil releases what it has. A
+    /// screen main source is clocked by the ticker, since its stream
+    /// delivers only on change; a camera clocks itself.
+    func use(_ target: FeedTarget?) {
+        let sourceID = target?.sourceID
+        let isScreen = target?.isScreen == true
+        processingQueue.async {
+            // A mask of the previous source's frame would cut a silhouette
+            // out of the wrong picture.
+            self.segmenter.clear()
+            self.mainSourceID = sourceID
+            if isScreen {
+                self.clockNeeds.insert(.heldMain)
+            } else {
+                self.clockNeeds.remove(.heldMain)
+                self.heldMain.store(nil)
+            }
+            self.updateClock()
+        }
+        mainSlot.use(target)
     }
 
-    /// Gives layer slot `slot` a camera, or with nil releases the one it has
+    /// Gives layer slot `slot` a source, or with nil releases the one it has
     /// and removes its inset. The slot is cleared synchronously — it is a
-    /// lock, not queue-confined — but the old camera keeps delivering into it
+    /// lock, not queue-confined — but the old source keeps delivering into it
     /// until its session has reconfigured on its own queue; those frames
-    /// still name the old camera, which is why the processor draws a slot
-    /// only when its frame's camera is the layer's.
-    func useOverlay(_ device: AVCaptureDevice?, at slot: Int) {
+    /// still name the old source, which is why the processor draws a slot
+    /// only when its frame's source is the layer's.
+    func useOverlay(_ target: FeedTarget?, at slot: Int) {
         guard overlaySlots.indices.contains(slot) else { return }
         overlaySlots[slot].store(nil)
-        overlayFeeds[slot].use(device)
+        overlaySlotFeeds[slot].use(target)
     }
 
-    /// Stops every session, which releases every camera. Be Right Back keeps
-    /// emitting its card through the ticker regardless.
+    func setShowsCursor(_ shows: Bool, at slot: FeedSlot) {
+        switch slot {
+        case .main:
+            mainSlot.setShowsCursor(shows)
+        case .overlay(let index):
+            guard overlaySlotFeeds.indices.contains(index) else { return }
+            overlaySlotFeeds[index].setShowsCursor(shows)
+        }
+    }
+
+    /// Stops every session and every stream, which releases every camera and
+    /// turns the recording indicator off. Be Right Back keeps emitting its
+    /// card through the ticker regardless; a held screen frame is dropped,
+    /// because a paused screen must not keep going out.
     func setPaused(_ paused: Bool) {
-        mainFeed.setPaused(paused)
-        overlayFeeds.forEach { $0.setPaused(paused) }
+        mainSlot.setPaused(paused)
+        overlaySlotFeeds.forEach { $0.setPaused(paused) }
         processingQueue.async {
             self.isPaused = paused
             guard paused else { return }
             self.relay.flush()
             self.overlaySlots.forEach { $0.store(nil) }
+            self.heldMain.store(nil)
         }
     }
 
@@ -149,16 +332,16 @@ final class CaptureEngine {
     /// The frame after this call sees `settings`. Transitions that need more
     /// than a new snapshot — the Be Right Back clock, the segmenter's state —
     /// are worked out on the processing queue against the last applied value.
-    /// Each enabled layer's inset size goes to its slot's feed, which runs the
-    /// cheapest camera format that still covers the inset; the feed ignores a
-    /// size it already has, so a slider drag reconfigures a camera only when
-    /// it crosses a format boundary.
+    /// Each enabled layer's inset size goes to its slot's feeds: the camera
+    /// feed runs the cheapest format that still covers the inset, the screen
+    /// feed the smallest size class; both ignore a size they already have, so
+    /// a slider drag reconfigures a source only when it crosses a boundary.
     func apply(_ settings: EffectSettings) {
         settingsSlot.store(settings)
         let safeArea = settings.framing.safeArea.rect(in: EffectSettings.outputRect)
-        for (slot, layer) in settings.layers.enumerated() where layer.enabled && slot < overlayFeeds.count {
+        for (slot, layer) in settings.layers.enumerated() where layer.enabled && slot < overlaySlotFeeds.count {
             let inset = FrameGeometry.insetRect(layer: layer, safeArea: safeArea, output: EffectSettings.outputRect)
-            overlayFeeds[slot].setMinimumDimensions(
+            overlaySlotFeeds[slot].setMinimumDimensions(
                 CaptureFormatChooser.requiredDimensions(insetSize: inset.size, rotation: layer.rotation))
         }
         processingQueue.async {
@@ -171,10 +354,11 @@ final class CaptureEngine {
                 self.relay.flush()
                 if settings.beRightBack.active {
                     self.segmenter.clear()
-                    self.ticker?.start()
+                    self.clockNeeds.insert(.beRightBack)
                 } else {
-                    self.ticker?.stop()
+                    self.clockNeeds.remove(.beRightBack)
                 }
+                self.updateClock()
             }
 
             if previous.blur.enabled != settings.blur.enabled
@@ -199,8 +383,8 @@ final class CaptureEngine {
     }
 
     func stop() {
-        mainFeed.stop()
-        overlayFeeds.forEach { $0.stop() }
+        mainSlot.stop()
+        overlaySlotFeeds.forEach { $0.stop() }
         processingQueue.async { self.ticker?.stop() }
     }
 
@@ -210,9 +394,24 @@ final class CaptureEngine {
     /// clock, and would be reported as latency it is not.
     private static let plausibleCaptureWait: TimeInterval = 1
 
-    private func handleMainFrame(_ source: CVPixelBuffer, capturedAt captureTime: CMTime) {
+    /// Processing queue. The one clock serves every need; it runs while any
+    /// remains.
+    private func updateClock() {
+        if clockNeeds.isEmpty {
+            ticker?.stop()
+        } else {
+            ticker?.start()
+        }
+    }
+
+    private func handleMainFrame(_ frame: SourceFrame) {
         let settings = settingsSlot.peek()
         guard !isPaused, !settings.beRightBack.active else { return }
+        // A camera frame can still be queued behind a switch to another
+        // source; 2.3 tolerated that for camera→camera because the next
+        // frame corrected it, but a held screen main has no next frame to
+        // correct with.
+        guard frame.sourceID == mainSourceID else { return }
         guard sink.state == .connected || relay.isActive else {
             health.recordIdle()
             return
@@ -220,14 +419,45 @@ final class CaptureEngine {
 
         let now = CMClockGetTime(CMClockGetHostTimeClock())
         if settings.blur.enabled {
-            segmenter.submit(source, at: now)
+            segmenter.submit(frame.buffer, at: now)
         }
-
-        var timings = FrameTimings()
-        let waited = (now - captureTime).seconds
+        var captureWait: UInt64?
+        let waited = (now - frame.hostTime).seconds
         if waited >= 0, waited <= Self.plausibleCaptureWait {
-            timings.captureWait = UInt64(waited * 1_000_000_000)
+            captureWait = UInt64(waited * 1_000_000_000)
         }
+        renderAndEmit(frame.buffer, captureWait: captureWait, settings: settings, now: now)
+    }
+
+    /// A tick: the Be Right Back card when it is on — paused or not, as
+    /// before — else the held main frame while live. So a screen main source
+    /// produces thirty output frames a second whether or not the screen
+    /// changes, and the overlays keep compositing over it at their own pace.
+    private func emitClockedFrame() {
+        let settings = settingsSlot.peek()
+        guard sink.state == .connected || relay.isActive else { return }
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
+        if settings.beRightBack.active {
+            guard let frame = processor.beRightBackFrame(settings.beRightBack) else { return }
+            emit(frame, at: now)
+            health.recordFrame(timings: FrameTimings(), overlayAges: PipelineHealth.noOverlayAges, maskAge: nil)
+            return
+        }
+        guard !isPaused, clockNeeds.contains(.heldMain), let held = heldMain.peek(), held.sourceID == mainSourceID
+        else { return }
+        if settings.blur.enabled {
+            segmenter.submit(held.buffer, at: now)
+        }
+        // No capture wait: there is no camera clock to measure against.
+        renderAndEmit(held.buffer, captureWait: nil, settings: settings, now: now)
+    }
+
+    /// The render and emit half shared by a camera frame and a clocked one.
+    /// A held overlay frame reports no age — it has no meaningful one — so
+    /// the age-based staleness pill never fires for a screen layer.
+    private func renderAndEmit(_ source: CVPixelBuffer, captureWait: UInt64?, settings: EffectSettings, now: CMTime) {
+        var timings = FrameTimings()
+        timings.captureWait = captureWait
         let started = DispatchTime.now().uptimeNanoseconds
         let input = FrameInput(
             source: source, overlays: overlaySlots.map { $0.peek() }, mask: segmenter.latestMask(), now: now)
@@ -242,17 +472,11 @@ final class CaptureEngine {
         timings.emit = DispatchTime.now().uptimeNanoseconds - renderedAt
         health.recordFrame(
             timings: timings,
-            overlayAges: input.overlays.map { $0.map { (now - $0.hostTime).seconds } },
+            overlayAges: input.overlays.map { frame -> TimeInterval? in
+                guard let frame, !frame.isHeld else { return nil }
+                return (now - frame.hostTime).seconds
+            },
             maskAge: input.mask.map { now - $0.capturedAt })
-    }
-
-    private func emitBeRightBackFrame() {
-        let settings = settingsSlot.peek()
-        guard settings.beRightBack.active, sink.state == .connected || relay.isActive else { return }
-        guard let frame = processor.beRightBackFrame(settings.beRightBack) else { return }
-        let now = CMClockGetTime(CMClockGetHostTimeClock())
-        emit(frame, at: now)
-        health.recordFrame(timings: FrameTimings(), overlayAges: PipelineHealth.noOverlayAges, maskAge: nil)
     }
 
     /// One processed frame to both consumers: the extension's sink, exactly

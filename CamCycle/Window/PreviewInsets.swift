@@ -45,7 +45,7 @@ struct PreviewInsets: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             ForEach(model.layers) { resolved in
-                if resolved.layer.enabled, resolved.device != nil {
+                if resolved.layer.enabled, resolved.source?.isAvailable == true {
                     handle(for: resolved)
                 }
             }
@@ -94,7 +94,8 @@ struct PreviewInsets: View {
             .gesture(dragGesture(index: index))
             .animation(Theme.motion(reduce: reduceMotion), value: isDragging)
             // One handle can go on its own: Auto-Switch lands on this layer's
-            // camera, or the camera unplugs, mid-hover or mid-drag. Only this
+            // source, or the camera unplugs or the window closes, mid-hover
+            // or mid-drag. Only this
             // handle's state is reset so a drag on another inset is untouched;
             // `dragStart` is shared, so a drag cut short must not seed the next.
             .onDisappear {

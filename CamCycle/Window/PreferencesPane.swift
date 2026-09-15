@@ -38,7 +38,7 @@ struct PreferencesPane: View {
         Card("Effects") {
             SettingRow(
                 "Reset effects",
-                detail: "Colour, blur, the name tag and the current camera's framing back to their defaults. Other cameras keep theirs."
+                detail: "Colour, blur, the name tag and the main source's framing back to their defaults. Other sources keep theirs."
             ) {
                 Button("Reset effects") { model.resetEffects() }
                     .buttonStyle(.bordered)

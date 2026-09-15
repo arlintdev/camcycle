@@ -5,7 +5,9 @@ import Foundation
 /// Raw values are persisted as `LastSection` and the ⌘-key for each section
 /// is its raw value. 2.3 retired the Overlay section and closed the gap, so
 /// a value saved by 2.2 may open the neighbouring pane once; keeping the key
-/// equal to the raw value was worth that one mis-open.
+/// equal to the raw value was worth that one mis-open. The first case keeps
+/// its 2.3 name — the section became *Preview & Sources* in 2.4 — because
+/// the raw value is what is stored, not the name.
 enum AppSection: Int, CaseIterable, Identifiable {
     case cameras = 1
     case effects = 2
@@ -34,7 +36,7 @@ enum AppSection: Int, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .cameras: return "Preview & Cameras"
+        case .cameras: return "Preview & Sources"
         case .effects: return "Effects"
         case .autoSwitch: return "Auto-Switch"
         case .shortcuts: return "Shortcuts"
@@ -45,9 +47,10 @@ enum AppSection: Int, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .cameras: return "Build the shot: the main camera, up to three overlays, and what each one looks like."
+        case .cameras:
+            return "Build the shot: the main picture, up to three overlays, and what each one looks like — cameras, displays and windows alike."
         case .effects: return "Applied before the frame leaves CamCycle, so every app sees them."
-        case .autoSwitch: return "Rotate through your cameras on a timer."
+        case .autoSwitch: return "Rotate through your sources on a timer."
         case .shortcuts: return "Global keys that work in every app."
         case .extensionStatus: return "The virtual camera other apps see, and what feeds it."
         case .preferences: return "How CamCycle looks and starts."
