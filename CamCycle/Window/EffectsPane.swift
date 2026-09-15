@@ -27,7 +27,7 @@ struct EffectsPane: View {
     private var safeAreaCard: some View {
         let hasSafeArea = framing.safeArea != .widescreen
         return Card(
-            "Framing",
+            "Safe area",
             subtitle: "The part of the picture every app shows. Slack crops to the middle square; Meet and Zoom gallery tiles often crop to 4:3."
         ) {
             SettingRow("Safe area", detail: safeAreaNote) {
