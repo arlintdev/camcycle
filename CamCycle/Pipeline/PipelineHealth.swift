@@ -15,9 +15,9 @@ struct PipelineStats: Equatable {
     /// Camera frames that arrived while neither the sink nor the preview was
     /// consuming, so nothing was rendered.
     var idleFrames = 0
-    /// Age of the overlay frame used by the last render; nil when no overlay
-    /// frame was consulted.
-    var overlayFrameAge: TimeInterval?
+    /// Age of the frame each layer slot contributed to the last render; nil
+    /// where no frame was consulted.
+    var overlayFrameAges = PipelineHealth.noOverlayAges
     /// Age of the mask used by the last render; nil when blur is off.
     var maskAge: TimeInterval?
     /// Seconds since the last emitted frame; infinite before the first one.
@@ -37,21 +37,24 @@ final class PipelineHealth {
         var renderEMA: Double = 0
         var renderSamples = 0
         var segmentationEMA: Double?
-        var lastOverlayAge: TimeInterval?
+        var lastOverlayAges = PipelineHealth.noOverlayAges
         var lastMaskAge: TimeInterval?
         var lastEmitNanoseconds: UInt64 = 0
     }
 
     private let state = OSAllocatedUnfairLock(initialState: Counters())
 
+    /// One nil per layer slot: what a frame that consulted no overlay reports.
+    static let noOverlayAges: [TimeInterval?] = Array(repeating: nil, count: OverlayLayer.maximumCount)
+
     /// Weight of the newest sample; low enough to hide a single slow frame,
     /// high enough that a real slowdown shows within a second.
     private static let smoothing = 0.1
 
-    func recordFrame(renderNanoseconds: UInt64, overlayAge: CMTime?, maskAge: CMTime?) {
+    /// `overlayAges` is built by the caller, so nothing is allocated under the lock.
+    func recordFrame(renderNanoseconds: UInt64, overlayAges: [TimeInterval?], maskAge: CMTime?) {
         let renderMilliseconds = Double(renderNanoseconds) / 1_000_000
         let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        let overlaySeconds = overlayAge.map(\.seconds)
         let maskSeconds = maskAge.map(\.seconds)
         state.withLock { counters in
             counters.frames += 1
@@ -60,7 +63,7 @@ final class PipelineHealth {
                 ? renderMilliseconds
                 : counters.renderEMA + Self.smoothing * (renderMilliseconds - counters.renderEMA)
             counters.renderSamples += 1
-            counters.lastOverlayAge = overlaySeconds
+            counters.lastOverlayAges = overlayAges
             counters.lastMaskAge = maskSeconds
             counters.lastEmitNanoseconds = now
         }
@@ -96,7 +99,7 @@ final class PipelineHealth {
             stats.segmentationMilliseconds = counters.segmentationEMA.map { ($0 * 10).rounded() / 10 }
             stats.droppedByPool = counters.droppedByPool
             stats.idleFrames = counters.idle
-            stats.overlayFrameAge = counters.lastOverlayAge
+            stats.overlayFrameAges = counters.lastOverlayAges
             stats.maskAge = counters.lastMaskAge
             if counters.lastEmitNanoseconds != 0 {
                 stats.lastFrameAge = Double(now &- counters.lastEmitNanoseconds) / 1_000_000_000

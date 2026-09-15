@@ -1,9 +1,11 @@
 import AVFoundation
 import SwiftUI
 
-/// Effects: framing for the selected camera, colour, background blur and
-/// the name tag. Every control writes through `updateEffects`, so the
-/// preview and the virtual camera change together.
+/// Effects: the safe area, colour, background blur, the name tag and the Be
+/// Right Back card — everything global that is not the shot itself; the
+/// per-camera framing lives on each camera's row on Preview & Cameras. Every
+/// control writes through `updateEffects`, so the preview and the virtual
+/// camera change together.
 struct EffectsPane: View {
 
     @ObservedObject var model: AppModel
@@ -12,10 +14,10 @@ struct EffectsPane: View {
 
     var body: some View {
         safeAreaCard
-        framingCard
         colourCard
         blurCard
         nameTagCard
+        BeRightBackEditor(model: model)
     }
 
     // MARK: Safe area
@@ -84,78 +86,18 @@ struct EffectsPane: View {
     private var safeAreaNote: String {
         switch framing.safeArea {
         case .widescreen:
-            return "The whole 16:9 frame. The overlay inset and name tag sit in its corners."
+            return "The whole 16:9 frame. The overlay insets and name tag sit in its corners."
         case .standard:
-            return "The centred 4:3 area, as Meet and Zoom tiles show it. The overlay inset and name tag stay inside it."
+            return "The centred 4:3 area, as Meet and Zoom tiles show it. The overlay insets and name tag stay inside it."
         case .square:
-            return "The centred square, as Slack shows it. The overlay inset and name tag stay inside it."
-        }
-    }
-
-    // MARK: Framing
-
-    private var camera: CameraPreset { model.effects.camera }
-
-    private var framingCard: some View {
-        let travel = model.panTravel
-        let canPanX = travel.width > 0.5
-        let canPanY = travel.height > 0.5
-        return Card(
-            "Framing — saved for \(model.selectedCamera?.displayName ?? "this camera")",
-            subtitle: "Zoom, pan, rotation and mirror are remembered for this camera and restored when you switch back to it."
-        ) {
-            ValueSlider(
-                title: "Zoom", value: model.effectsBinding(\.camera.zoom), range: CameraPreset.zoomRange,
-                step: 0.05, defaultValue: 1, format: ValueFormat.multiplier, spoken: ValueFormat.spokenMultiplier)
-            ValueSlider(
-                title: "Pan H", value: model.effectsBinding(\.camera.panX), range: -1...1,
-                isEnabled: canPanX, format: ValueFormat.signedPercent, spoken: ValueFormat.spokenSignedPercent)
-            ValueSlider(
-                title: "Pan V", value: model.effectsBinding(\.camera.panY), range: -1...1,
-                isEnabled: canPanY, format: ValueFormat.signedPercent, spoken: ValueFormat.spokenSignedPercent)
-            Footnote(canPanX || canPanY ? "You can also drag the preview to pan." : "Zoom in to pan.")
-            RowDivider()
-            SettingRow("Rotation", detail: "For a camera mounted on its side or upside down.") {
-                Picker("Rotation", selection: model.effectsBinding(\.camera.rotation)) {
-                    ForEach(Rotation.allCases, id: \.self) { rotation in
-                        Text("\(rotation.rawValue)°").tag(rotation)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 240)
-            }
-            if camera.rotation.isSideways {
-                SettingRow(
-                    "Sideways framing",
-                    detail: "Fit shows the whole portrait frame with bars beside it; Fill crops the top and bottom."
-                ) {
-                    Picker("Sideways framing", selection: model.effectsBinding(\.camera.sidewaysFraming)) {
-                        Text("Fit").tag(SidewaysFraming.fit)
-                        Text("Fill").tag(SidewaysFraming.fill)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 140)
-                }
-            }
-            SettingRow("Mirror image", detail: "Flip left and right, the way a mirror does.") {
-                Toggle("Mirror image", isOn: Binding(get: { model.isMirrored }, set: { model.setMirror($0) }))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-            }
-        } trailing: {
-            Button("Reset this camera") { model.resetCameraPreset() }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(camera == model.initialPreset)
+            return "The centred square, as Slack shows it. The overlay insets and name tag stay inside it."
         }
     }
 
     // MARK: Colour
 
     private var colourCard: some View {
-        Card("Colour", subtitle: "Applied to the main camera before the overlay and name tag.") {
+        Card("Colour", subtitle: "Applied to the main camera before the overlays and name tag.") {
             ValueSlider(
                 title: "Brightness", value: model.effectsBinding(\.color.brightness), range: -1...1,
                 format: ValueFormat.signedPercent, spoken: ValueFormat.spokenSignedPercent)
@@ -261,7 +203,7 @@ struct EffectsPane: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 260)
             }
-            SettingRow("Position", detail: "Relative to the safe area when one is set in Framing above.") {
+            SettingRow("Position", detail: "Relative to the safe area when one is set above.") {
                 positionGrid
             }
             SettingRow("Style") {

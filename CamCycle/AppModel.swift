@@ -4,6 +4,36 @@ import Combine
 import Foundation
 import ServiceManagement
 
+/// The one role a camera holds: the main picture, one overlay layer, or none.
+enum CameraRole: Equatable {
+    case main
+    /// `index` is the position in `effects.layers` / `AppModel.layers`;
+    /// `enabled` is false while the layer's camera is the main camera.
+    case overlay(index: Int, enabled: Bool)
+    case none
+}
+
+/// What the role control offers.
+enum RoleChoice: CaseIterable {
+    case main, overlay, off
+}
+
+/// A layer with its camera resolved against the catalog; a nil device means
+/// the camera is not connected right now. Identified by the camera because
+/// the role rules make it unique and it survives a reorder, so a move
+/// animates the right row.
+struct ResolvedLayer: Identifiable, Equatable {
+    let index: Int
+    let layer: OverlayLayer
+    let device: AVCaptureDevice?
+
+    var id: String { layer.cameraUniqueID }
+
+    static func == (lhs: ResolvedLayer, rhs: ResolvedLayer) -> Bool {
+        lhs.index == rhs.index && lhs.layer == rhs.layer && lhs.device?.uniqueID == rhs.device?.uniqueID
+    }
+}
+
 /// The one object every piece of UI reads from and every action goes through.
 ///
 /// The menu and the window show identical state because both observe this
@@ -12,8 +42,9 @@ import ServiceManagement
 /// here, so the front ends cannot drift. Main thread only: every callback
 /// wired below is delivered on main.
 ///
-/// Effects, presets, overlay, Be Right Back and preview intents live in
-/// `AppModel+Effects.swift`, shortcut recording and rebinding in
+/// Effects, presets, Be Right Back and preview intents live in
+/// `AppModel+Effects.swift`, camera roles and overlay layers in
+/// `AppModel+Layers.swift`, shortcut recording and rebinding in
 /// `AppModel+Shortcuts.swift`; the state they write is declared here.
 final class AppModel: ObservableObject {
 
@@ -62,7 +93,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var cameraAuthorization: AVAuthorizationStatus
     @Published private(set) var hasAccessibilityPermission = false
 
-    // Written only by the intents in `AppModel+Effects.swift`.
+    // Written only by the intents in `AppModel+Effects.swift` and `AppModel+Layers.swift`.
 
     /// The composed value the pipeline runs: the selected camera's preset plus
     /// the global settings and this session's flags.
@@ -71,9 +102,8 @@ final class AppModel: ObservableObject {
     @Published var isMirrored: Bool
     /// `effects.beRightBack.active`.
     @Published var isBeRightBack = false
-    /// The overlay camera as a device, or nil when none is chosen or it is
-    /// not connected right now.
-    @Published var overlayCamera: AVCaptureDevice?
+    /// `effects.layers` in order, each with its camera resolved.
+    @Published var layers: [ResolvedLayer] = []
     @Published var beRightBackImage: CGImage?
     /// The stored image could not be read at launch; the card shows the
     /// solid version until the user chooses again.
@@ -114,11 +144,11 @@ final class AppModel: ObservableObject {
     /// Per-camera framing keyed by `AVCaptureDevice.uniqueID`; a camera is
     /// present only once the user has changed something for it.
     var presets: [String: CameraPreset]
-    /// The camera the composed preset belongs to, so a swap with the overlay
-    /// camera knows what it is swapping with.
+    /// The camera the composed preset belongs to; the one camera whose layer
+    /// the role rules keep disabled.
     var mainCameraID: String?
-    /// The device the overlay feed was last given, to avoid reopening it.
-    var overlayFeedDeviceID: String?
+    /// The device each overlay slot was last given, to avoid reopening it.
+    var overlayFeedDeviceIDs: [String?] = Array(repeating: nil, count: OverlayLayer.maximumCount)
     var statsTimer: Timer?
     var slowBlurSamples = 0
 
@@ -158,10 +188,26 @@ final class AppModel: ObservableObject {
         var composed = effectsStore.loadGlobal()
         composed.beRightBack.hasImage = effectsStore.loadBookmark() != nil
         let selectedID = catalog.selected?.uniqueID
-        composed.camera = CameraPreset.initial(legacyMirror: effectsStore.legacyMirrorDefault)
-        if let selectedID, let preset = loadedPresets[selectedID] {
-            composed.camera = preset
+        let defaultPreset = CameraPreset.initial(legacyMirror: effectsStore.legacyMirrorDefault)
+        composed.camera = selectedID.flatMap { loadedPresets[$0] } ?? defaultPreset
+        if composed.migratedLegacyOverlay {
+            composed.migratedLegacyOverlay = false
+            if let overlayID = composed.layers.first?.cameraUniqueID {
+                // 2.2 framed its inset with the overlay camera's preset, so a
+                // Desk View the user had turned upside down or mirrored
+                // rendered that way. Rotation and mirror carry over one to one
+                // (zoom and pan do not translate to a card). Persisted now, in
+                // the new shape, so a later change to that camera's main-role
+                // framing cannot reach the inset through a repeat of this.
+                let preset = loadedPresets[overlayID] ?? defaultPreset
+                composed.layers[0].rotation = preset.rotation
+                composed.layers[0].isMirrored = preset.isMirrored
+                effectsStore.saveGlobal(composed)
+            }
         }
+        // The static form: `self` is not usable yet, and the rules need only
+        // the main camera's ID.
+        Self.enforceRoles(&composed, mainCameraID: selectedID)
         effects = composed
         isMirrored = composed.camera.isMirrored
         mainCameraID = selectedID
@@ -171,10 +217,13 @@ final class AppModel: ObservableObject {
         catalog.$selected.assign(to: &$selectedCamera)
         catalog.$excludedFromRotation.assign(to: &$excludedFromRotation)
         catalog.onSelectionChange = { [weak self] device in self?.mainCameraChanged(to: device) }
-        // A camera coming or going may be the overlay camera.
+        // The main camera unplugging should not land on an overlay's camera
+        // while a camera with no role is there to take over.
+        catalog.fallbackSkipping = { [weak self] in self?.overlaySkipSet ?? [] }
+        // A camera coming or going may be a layer's camera.
         catalog.$cameras
             .dropFirst()
-            .sink { [weak self] _ in self?.syncOverlayFeed() }
+            .sink { [weak self] _ in self?.syncOverlayFeeds() }
             .store(in: &cancellables)
 
         sink.onStateChange = { [weak self] state in
@@ -210,8 +259,8 @@ final class AppModel: ObservableObject {
         }
         autoSwitchInterval = autoSwitcher.interval
 
-        capture.apply(effects, overlayCameraPreset: overlayCameraPreset)
-        syncOverlayFeed()
+        capture.apply(effects)
+        syncOverlayFeeds()
     }
 
     deinit {
@@ -239,7 +288,7 @@ final class AppModel: ObservableObject {
             if granted {
                 self.catalog.refresh()
                 self.capture.use(self.catalog.selected)
-                self.syncOverlayFeed()
+                self.syncOverlayFeeds()
             }
         }
 
@@ -269,7 +318,7 @@ final class AppModel: ObservableObject {
             if authorization == .authorized {
                 catalog.refresh()
                 capture.use(catalog.selected)
-                syncOverlayFeed()
+                syncOverlayFeeds()
             }
         }
         hasAccessibilityPermission = GameModeHotKeys.hasAccessibilityPermission
@@ -301,7 +350,8 @@ final class AppModel: ObservableObject {
         if autoSwitcher.isRunning { autoSwitcher.stop() }
     }
 
-    /// Skips the overlay camera: landing on it would only swap the two.
+    /// Skips every enabled overlay's camera: landing on one would only turn
+    /// that overlay off.
     func cycle() {
         catalog.selectNext(skipping: overlaySkipSet)
     }
@@ -634,7 +684,6 @@ final class AppModel: ObservableObject {
             effects.color.isIdentity ? nil : "colour",
             effects.blur.enabled ? "blur \(effects.blur.activeQuality.rawValue)" : nil,
             effects.nameTag.enabled ? "name tag" : nil,
-            effects.overlay.enabled ? "overlay" : nil,
             effects.camera.zoom > 1 ? "zoom \(ValueFormat.multiplier(effects.camera.zoom))" : nil,
             effects.camera.rotation == .degrees0 ? nil : "rotation \(effects.camera.rotation.rawValue)°",
             effects.camera.isMirrored ? "mirror" : nil,
@@ -646,7 +695,7 @@ final class AppModel: ObservableObject {
             "Virtual camera: \(feedDescription)",
             "Camera access: \(cameraAccessDescription)",
             "Main camera: \(selectedCamera?.displayName ?? "none")",
-            "Overlay camera: \(overlayCamera?.displayName ?? "none")",
+            "Overlays: \(layers.isEmpty ? "none" : layers.map(layerDescription).joined(separator: "; "))",
             "Effects: \(effectsOn.isEmpty ? "none" : effectsOn.joined(separator: ", "))",
             "Paused: \(isPaused)  Be Right Back: \(isBeRightBack)  Auto-Switch: \(isAutoSwitching)",
             "Shortcuts in games: \(isGameModeEnabled)  Shortcut table: \(shortcutsAreDefault ? "defaults" : "customised")"
@@ -657,5 +706,29 @@ final class AppModel: ObservableObject {
                 + ", dropped by pool \(pipelineStats.droppedByPool)",
         ]
         return lines.joined(separator: "\n")
+    }
+
+    /// One layer for the diagnostics: `1 Desk View · bottom right · 25 %`, or
+    /// with a free position `· custom (0.62, 0.31)`, and when disabled
+    /// `· off (main camera)` — or plain `· off` once the main camera has moved
+    /// on or the layer arrived switched off from a 2.2 blob.
+    private func layerDescription(_ resolved: ResolvedLayer) -> String {
+        let layer = resolved.layer
+        let placement: String
+        switch layer.placement {
+        case .corner(let corner):
+            placement = corner.title.lowercased()
+        case .free(let x, let y):
+            placement = String(format: "custom (%.2f, %.2f)", x, y)
+        }
+        var parts = [
+            "\(resolved.index + 1) \(resolved.device?.displayName ?? "not connected")",
+            placement,
+            ValueFormat.percent(layer.sizeFraction),
+        ]
+        if !layer.enabled {
+            parts.append(layer.cameraUniqueID == mainCameraID ? "off (main camera)" : "off")
+        }
+        return parts.joined(separator: " · ")
     }
 }

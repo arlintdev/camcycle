@@ -6,9 +6,9 @@ import os.log
 
 private let log = Logger(subsystem: CamCycleConstants.appBundleIdentifier, category: "capture")
 
-/// Coordinates the frame pipeline: two camera feeds, the effects chain, the
-/// segmenter, the preview relay and the Be Right Back clock, all meeting on
-/// one processing queue.
+/// Coordinates the frame pipeline: the main camera feed, one feed per overlay
+/// layer slot, the effects chain, the segmenter, the preview relay and the Be
+/// Right Back clock, all meeting on one processing queue.
 ///
 /// There is still exactly one hop between a camera frame and the sink. Every
 /// stage runs synchronously on the processing queue or hands its result over
@@ -26,7 +26,10 @@ final class CaptureEngine {
     private let overlayFrameQueue = DispatchQueue(label: "dev.arlint.CamCycle.frames.overlay", qos: .userInitiated)
 
     private let mainFeed: CameraFeed
-    private let overlayFeed: CameraFeed
+    /// One per layer slot, created up front: three idle sessions cost nothing,
+    /// and keying by slot means reordering layers hands devices to different
+    /// slots rather than shuffling feeds around.
+    private let overlayFeeds: [CameraFeed]
     private let processor = FrameProcessor()
     private let health = PipelineHealth()
     private let segmenter: PersonSegmenter
@@ -34,7 +37,9 @@ final class CaptureEngine {
     private var ticker: FrameTicker?
 
     private let settingsSlot = LatestValue(EffectSettings())
-    private let overlaySlot = LatestValue<OverlayFrame?>(nil)
+    /// The latest frame from each slot's camera; the slots are never
+    /// synchronised with one another.
+    private let overlaySlots: [LatestValue<OverlayFrame?>]
 
     /// Sent with every frame. Built from the same constants as the format the
     /// extension advertises, so the two are identical rather than merely
@@ -54,13 +59,29 @@ final class CaptureEngine {
             deliveryQueue: processingQueue, preferredPreset: nil)
         // 720p when the camera offers it: a 40 % inset is under 512 px wide
         // but must stay 16:9, and VGA would crop the field of view.
-        overlayFeed = CameraFeed(
-            name: "overlay", sessionQueueLabel: "dev.arlint.CamCycle.session.overlay",
-            deliveryQueue: overlayFrameQueue, preferredPreset: .hd1280x720)
+        let slots = (0..<OverlayLayer.maximumCount).map { _ in LatestValue<OverlayFrame?>(nil) }
+        overlaySlots = slots
+        // Read outside the closure: capturing `self` is not allowed until
+        // every stored property is set.
+        let deliveryQueue = overlayFrameQueue
+        overlayFeeds = (0..<OverlayLayer.maximumCount).map { slot in
+            CameraFeed(
+                name: "overlay \(slot + 1)", sessionQueueLabel: "dev.arlint.CamCycle.session.overlay.\(slot)",
+                deliveryQueue: deliveryQueue, preferredPreset: .hd1280x720)
+        }
 
-        mainFeed.onFrame = { [weak self] buffer, _ in self?.handleMainFrame(buffer) }
-        overlayFeed.onFrame = { [overlaySlot] buffer, _ in
-            overlaySlot.store(OverlayFrame(buffer: buffer, hostTime: CMClockGetTime(CMClockGetHostTimeClock())))
+        mainFeed.onFrame = { [weak self] buffer, _, _ in self?.handleMainFrame(buffer) }
+        // Each delegate does nothing but store into its own slot, which is
+        // why one delivery queue for all three is enough. The frame carries
+        // its camera so the processor can tell a late frame from the slot's
+        // previous camera apart from the layer's.
+        for (feed, slot) in zip(overlayFeeds, slots) {
+            feed.onFrame = { [slot] buffer, cameraUniqueID, _ in
+                slot.store(
+                    OverlayFrame(
+                        buffer: buffer, cameraUniqueID: cameraUniqueID,
+                        hostTime: CMClockGetTime(CMClockGetHostTimeClock())))
+            }
         }
         ticker = FrameTicker(queue: processingQueue, frameRate: CamCycleConstants.frameRate) { [weak self] in
             self?.emitBeRightBackFrame()
@@ -97,22 +118,28 @@ final class CaptureEngine {
         mainFeed.use(device)
     }
 
-    /// Nil releases the overlay camera and removes the inset.
-    func useOverlay(_ device: AVCaptureDevice?) {
-        overlaySlot.store(nil)
-        overlayFeed.use(device)
+    /// Gives layer slot `slot` a camera, or with nil releases the one it has
+    /// and removes its inset. The slot is cleared synchronously — it is a
+    /// lock, not queue-confined — but the old camera keeps delivering into it
+    /// until its session has reconfigured on its own queue; those frames
+    /// still name the old camera, which is why the processor draws a slot
+    /// only when its frame's camera is the layer's.
+    func useOverlay(_ device: AVCaptureDevice?, at slot: Int) {
+        guard overlaySlots.indices.contains(slot) else { return }
+        overlaySlots[slot].store(nil)
+        overlayFeeds[slot].use(device)
     }
 
-    /// Stops both sessions, which releases every camera. Be Right Back keeps
+    /// Stops every session, which releases every camera. Be Right Back keeps
     /// emitting its card through the ticker regardless.
     func setPaused(_ paused: Bool) {
         mainFeed.setPaused(paused)
-        overlayFeed.setPaused(paused)
+        overlayFeeds.forEach { $0.setPaused(paused) }
         processingQueue.async {
             self.isPaused = paused
             guard paused else { return }
             self.relay.flush()
-            self.overlaySlot.store(nil)
+            self.overlaySlots.forEach { $0.store(nil) }
         }
     }
 
@@ -121,12 +148,11 @@ final class CaptureEngine {
     /// The frame after this call sees `settings`. Transitions that need more
     /// than a new snapshot — the Be Right Back clock, the segmenter's state —
     /// are worked out on the processing queue against the last applied value.
-    func apply(_ settings: EffectSettings, overlayCameraPreset: CameraPreset) {
+    func apply(_ settings: EffectSettings) {
         settingsSlot.store(settings)
         processingQueue.async {
             let previous = self.applied
             self.applied = settings
-            self.processor.overlayCameraPreset = overlayCameraPreset
 
             if previous.beRightBack.active != settings.beRightBack.active {
                 // Either way the preview must not keep the last frame of the
@@ -163,7 +189,7 @@ final class CaptureEngine {
 
     func stop() {
         mainFeed.stop()
-        overlayFeed.stop()
+        overlayFeeds.forEach { $0.stop() }
         processingQueue.async { self.ticker?.stop() }
     }
 
@@ -184,7 +210,7 @@ final class CaptureEngine {
 
         let started = DispatchTime.now().uptimeNanoseconds
         let input = FrameInput(
-            source: source, overlay: overlaySlot.peek(), mask: segmenter.latestMask(), now: now)
+            source: source, overlays: overlaySlots.map { $0.peek() }, mask: segmenter.latestMask(), now: now)
         guard let output = processor.render(input, settings: settings) else {
             health.recordPoolExhausted()
             return
@@ -192,7 +218,7 @@ final class CaptureEngine {
         emit(output, at: now)
         health.recordFrame(
             renderNanoseconds: DispatchTime.now().uptimeNanoseconds - started,
-            overlayAge: input.overlay.map { now - $0.hostTime },
+            overlayAges: input.overlays.map { $0.map { (now - $0.hostTime).seconds } },
             maskAge: input.mask.map { now - $0.capturedAt })
     }
 
@@ -202,7 +228,7 @@ final class CaptureEngine {
         guard let frame = processor.beRightBackFrame(settings.beRightBack) else { return }
         let now = CMClockGetTime(CMClockGetHostTimeClock())
         emit(frame, at: now)
-        health.recordFrame(renderNanoseconds: 0, overlayAge: nil, maskAge: nil)
+        health.recordFrame(renderNanoseconds: 0, overlayAges: PipelineHealth.noOverlayAges, maskAge: nil)
     }
 
     /// One processed frame to both consumers: the extension's sink, exactly

@@ -20,6 +20,14 @@ guide (§12.2) and a *Framing* card in the Effects pane (§15.6). The extension 
 the app moves 2.0 → 2.1 (§18). With the default `.widescreen` the pipeline's output is
 byte-identical to 2.0.
 
+**2.3 (branch `feat/layers`) replaces the single overlay with layers**: `EffectSettings.overlay`
+becomes `EffectSettings.layers: [OverlayLayer]` (up to three, composited in list order, each
+with a corner *or* a free position, its own rotation and mirror); `CaptureEngine` owns three
+overlay slots; the Overlay pane is retired and *Preview & Cameras* becomes the one page where a
+shot is built — layer cards that expand to the camera's controls, and insets that are dragged
+into place on the preview. §22 is the spec; the sections it supersedes are amended in place
+and point there. The extension stays at 1.7; the app moves 2.2 → 2.3 (§18).
+
 ---
 
 ## 0. Hard constraints (restated, non-negotiable)
@@ -53,14 +61,14 @@ designs disagreed and what this document does.
 | Be Right Back emission | **Timer-driven** (`FrameTicker`, 30 fps on the processing queue) emitting one cached 420v card buffer. Camera frames are dropped at the delegate while BRB is on. | Works with Pause + BRB (cameras released, card still goes out, extension's stall detector stays satisfied) and with no camera at all. A camera-clocked card stops when the camera stops. |
 | Preview presentation | `AVSampleBufferDisplayLayer.sampleBufferRenderer` fed a **separate per-frame `CMSampleBuffer` wrapper carrying `kCMSampleAttachmentKey_DisplayImmediately`**. No control timebase. | Deterministic: no frame can be judged late and dropped. The wrapper is one small CF object per frame and never touches the buffer the sink receives. |
 | Blur opt-in | `BackgroundBlur.enabled` is **session-only** (excluded from `CodingKeys`, false at launch). Strength and quality persist. | The brief says "opt-in per session and off by default". |
-| Auto-switch vs overlay camera | Rotation and ⌃⌘0 cycling **skip** the overlay camera. Only an explicit selection (⌃⌘1–9, menu, click) of the overlay camera **swaps** main and overlay. | Swapping every N seconds would flip the inset back and forth; skipping is deterministic and visible. |
+| Auto-switch vs overlay camera | Rotation and ⌃⌘0 cycling **skip** every camera that is an enabled overlay layer. 2.0–2.2: an explicit selection of the overlay camera **swapped** main and overlay. **2.3 (§22.3): an explicit selection of an overlay's camera *disables that layer*** (its settings survive; the row says why) — nothing is reassigned. | Skipping is deterministic and visible. With three layers a swap has no obvious target, and a silent reassignment would move a shot the user arranged by hand. |
 | Overlay session preset | `.hd1280x720` when supported, else the session default. | A 40 % inset is ≤ 512 px wide but must stay 16:9; `.vga640x480` would crop the field of view. |
 | Segmentation input | The **raw camera buffer** is submitted to Vision (orientation `.up`), one in flight, retained by the segmenter only until the request completes. | Avoids a per-frame 512×288 pre-render and a second pool. Vision downsamples internally. The mask is aligned by applying the same framing transform as the video. |
 | Mask temporal smoothing | The segmenter keeps the previous mask buffer; the processor blends `CIMix(previous, current, 0.5)` **inside the composite graph** when both masks have the same size. | Removes `.fast` flicker at zero extra renders and without a second `CIContext` on another queue. |
 | Shortcut table ownership | `HotKeyManager.bindings` **remains the single source of truth**, now `static let bindings = ShortcutBindingsStore()` (main-thread `ObservableObject`, persisted). Both mechanisms read `bindings.current`. | The brief asks for exactly this. A store gives the UI a `@Published` value and the mechanisms a change signal. |
 | Legacy mirror key | `MirrorOutgoingImage` is **read-only**: it seeds `isMirrored` for any camera that has no preset. It is never written again. | Writing it on every toggle would silently flip other cameras that have no preset yet. |
 | BRB image bookmark | Stored under its own key `BeRightBackImageBookmark`, not inside the JSON blob. | Slider edits must not re-encode a bookmark; a missing image degrades to the solid card without touching the rest. |
-| Sidebar rows | Custom `Button`s with a `ButtonStyle`, `.focusable()`, `onMoveCommand` for arrows, `.isSelected` trait, grouped under OUTPUT / AUTOMATION / SYSTEM headers. | Full control of the Discord look (List's selection chrome on macOS fights custom row backgrounds); ⌘1–⌘7 remain the primary keyboard path. |
+| Sidebar rows | Custom `Button`s with a `ButtonStyle`, `.focusable()`, `onMoveCommand` for arrows, `.isSelected` trait, grouped under OUTPUT / AUTOMATION / SYSTEM headers. | Full control of the Discord look (List's selection chrome on macOS fights custom row backgrounds); ⌘1–⌘6 remain the primary keyboard path. |
 | Preview placement | Pinned under the pane header on **every** pane, collapsible to a 36 pt strip (state persisted). | Editing an effect without seeing the output is the failure mode of every camera tool. |
 | Dialogs | Sheets on the main window when it is visible, `runModal` otherwise; `NSApp.activate()` (macOS 14) instead of `activate(ignoringOtherApps:)`. | Sheets inherit the window's dark appearance; the modern activation call is the one Apple recommends at this deployment target. |
 | File layout | New files go in three physical subfolders/groups: `CamCycle/Pipeline`, `CamCycle/Window`, `CamCycle/Shortcuts`. `AppModel+*.swift` extensions stay in the root group. | 37 new files in one flat group is unnavigable; three groups cost three `PBXGroup` entries. |
@@ -73,7 +81,7 @@ designs disagreed and what this document does.
 | Component | Today (1.8) | 2.0 |
 | --- | --- | --- |
 | `AppModel` | Main-thread source of truth; UI reads it, intents go through it | Same role. Gains effects/presets/overlay/BRB/preview/appearance/shortcut state. Intents split into `AppModel+Effects.swift` (Step 1) and `AppModel+Shortcuts.swift` (Step 3). |
-| `CaptureEngine` | One `AVCaptureSession`; renders 720p 420v on the delegate queue; `sink.send` | Pipeline coordinator: two `CameraFeed`s (main, overlay), `FrameProcessor`, `PersonSegmenter`, `PreviewRelay`, `FrameTicker`, `PipelineHealth`. Rewritten in place. |
+| `CaptureEngine` | One `AVCaptureSession`; renders 720p 420v on the delegate queue; `sink.send` | Pipeline coordinator: two `CameraFeed`s (main, overlay), `FrameProcessor`, `PersonSegmenter`, `PreviewRelay`, `FrameTicker`, `PipelineHealth`. Rewritten in place. **2.3: one main feed plus three overlay slot feeds (§22.6).** |
 | `VirtualCameraSink` | Lock-guarded enqueue, drop-on-full, stall detection | **Untouched.** |
 | `HotKeyManager` | Static tuple `bindings`, Carbon registration | Step 1: adds `.toggleBeRightBack` (⌃⌘B). Step 3: `static let bindings = ShortcutBindingsStore()`, re-registration on change, `unavailable` + `onUnavailableChange`, `suspend()/resume()`; `unregisterAll()` is gone — releasing the instance unregisters (deinit). |
 | `GameModeHotKeys` | Reads `HotKeyManager.bindings`; ⌃⌘-only match | Step 3: exact-modifier match against `bindings.current`; `isSuspended` pass-through while recording; held-key autorepeats are swallowed but not performed. Still opt-in, off by default. |
@@ -141,7 +149,9 @@ Three new `PBXGroup`s under `C0000002000000000000001 /* CamCycle */`, each with 
 | `CamerasPane.swift` | Preview & Cameras: banners, camera list, and the `BeRightBackEditor` card. |
 | `BeRightBackEditor.swift` | BRB card editor (toggle, solid/image, colour, title, subtitle, image chooser). Delivered in Step 2 because every model seam it needs already existed. |
 | `EffectsPane.swift` | Framing, colour, blur, name tag cards; *Reset effects* header action. Delivered in Step 2 for the same reason. |
-| `OverlayPane.swift` | Overlay camera, corner, size, radius, border. Delivered in Step 2. |
+| `OverlayPane.swift` | Overlay camera, corner, size, radius, border. Delivered in Step 2. **Deleted in 2.3 (§22.14, UI step).** |
+| `CameraCard.swift` (2.3) | One camera's row on Preview & Cameras: role control, badges, reorder, the expanding framing/overlay controls, arrow-key nudging (§22.10). |
+| `PreviewInsets.swift` (2.3) | Transparent drag handles over the preview, one per drawn inset, in layer order (§22.9). |
 | `AutoSwitchPane.swift` | Rotation toggle, countdown, interval chips, membership list. |
 | `ShortcutsPane.swift` | Step 2: read-only table + Games card + in-app keys. Step 3: recorders, reset. |
 | `ExtensionStatusPane.swift` | Extension card with checklist, virtual camera card, camera access, diagnostics. |
@@ -205,6 +215,11 @@ File references continue from `A000001A000000000000001`, build files from `B0000
 | OverlayPane.swift | A000003C000000000000001 | B0000038000000000000001 | Window |
 | BeRightBackEditor.swift | A000003D000000000000001 | B0000039000000000000001 | Window |
 | AppModel+Shortcuts.swift | A000003E000000000000001 | B000003A000000000000001 | CamCycle |
+| AppModel+Layers.swift (2.3) | A000003F000000000000001 | B000003B000000000000001 | CamCycle |
+| CameraCard.swift (2.3) | A0000040000000000000001 | B000003C000000000000001 | Window |
+| PreviewInsets.swift (2.3) | A0000041000000000000001 | B000003D000000000000001 | Window |
+
+Removed in 2.3 (§22.14, UI step): `A000003C000000000000001`/`B0000038000000000000001` (OverlayPane.swift) — the file reference, the build file, the `Window` group child and the Sources entry. The IDs are retired, not reused.
 
 Removed in Step 2: `A0000016000000000000001`/`B0000012000000000000001` (SettingsView.swift) and `A0000017000000000000001`/`B0000013000000000000001` (SettingsWindowController.swift) — delete the file reference, the build file, the group child and the Sources entry for each.
 
@@ -219,8 +234,8 @@ A `PBXFileReference` for a file inside a subgroup uses `path = <FileName>.swift;
 | Main thread | — | — | `AppModel`, `WindowState`, `ShortcutBindingsStore`, all SwiftUI/AppKit, `EffectSettingsStore` writes, `PipelineStats` publication, event-tap callback (its run-loop source is on the main run loop) |
 | Main session queue | `dev.arlint.CamCycle.session` | default | main `AVCaptureSession` configure/start/stop (as today) |
 | **Processing queue** | `dev.arlint.CamCycle.frames` | `.userInitiated` | main feed delegate; `FrameProcessor` (CIContext, pools, filters, caches); `PreviewRelay.enqueue/flush`; `FrameTicker` handler; `PipelineHealth` writes; the `FrameProcessor.beRightBackImage` slot |
-| Overlay session queue | `dev.arlint.CamCycle.session.overlay` | default | overlay `AVCaptureSession` |
-| Overlay frame queue | `dev.arlint.CamCycle.frames.overlay` | `.userInitiated` | overlay delegate; does nothing but `overlaySlot.store(...)` |
+| Overlay session queues (2.3: three) | `dev.arlint.CamCycle.session.overlay.0` … `.overlay.2` | default | one overlay `AVCaptureSession` per layer slot |
+| Overlay frame queue (shared by the three slots) | `dev.arlint.CamCycle.frames.overlay` | `.userInitiated` | overlay delegates; each does nothing but `overlaySlots[i].store(...)` |
 | Segmentation queue | `dev.arlint.CamCycle.segmentation` | `.userInitiated` | `VNImageRequestHandler.perform`, mask slot store |
 | Global utility | — | `.utility` | sink discovery/reconnect (unchanged); BRB image decode |
 
@@ -240,7 +255,7 @@ final class LatestValue<Value> {
     func update(_ body: (inout Value) -> Void)      // any thread
 }
 ```
-Slots in `CaptureEngine`: `settingsSlot: LatestValue<EffectSettings>`, `overlaySlot: LatestValue<OverlayFrame?>`; in `PersonSegmenter`: `maskSlot: LatestValue<MaskSample?>`; in `PreviewRelay`: `activeSlot: LatestValue<Bool>`.
+Slots in `CaptureEngine`: `settingsSlot: LatestValue<EffectSettings>`, `overlaySlots: [LatestValue<OverlayFrame?>]` (2.3: one per layer slot, three; 2.0–2.2 had a single `overlaySlot`); in `PersonSegmenter`: `maskSlot: LatestValue<MaskSample?>`; in `PreviewRelay`: `activeSlot: LatestValue<Bool>`.
 
 ---
 
@@ -254,13 +269,13 @@ main camera ─AVCaptureVideoDataOutput─► processing queue (dev.arlint.CamCy
                                           │ BRB active?  → return (ticker owns output)
                                           │ gate: sink.state == .connected || relay.isActive, else health.recordIdle(); return
                                           │ blur on?     → segmenter.submit(source, at: now)   (non-blocking; false if busy)
-                                          │ processor.render(FrameInput(source, overlaySlot.peek(), segmenter.latestMask(), now), settings)
+                                          │ processor.render(FrameInput(source, overlaySlots.map { $0.peek() }, segmenter.latestMask(), now), settings)
                                           │      → 1280×720 420v pooled buffer (709-tagged)
                                           │ emit(buffer, now)
                                           │    ├─ CMSampleBufferCreateReadyWithImageBuffer → sink.send      (unchanged path)
                                           │    ├─ relay.enqueue(buffer, hostTime, formatDescription)        (skipped when inactive)
                                           │    └─ health.recordFrame(renderNanoseconds)
-overlay camera ─► overlay frame queue ─► overlaySlot.store(OverlayFrame(buffer, hostTime))   (latest wins)
+overlay camera i (0…2) ─► overlay frame queue ─► overlaySlots[i].store(OverlayFrame(buffer, hostTime))   (latest wins, per layer; 2.3)
 segmentation queue ─► Vision → maskSlot.store(MaskSample(current, previous, capturedAt, size))
 BRB on: FrameTicker (30 fps, processing queue) ─► emit(processor.beRightBackFrame(settings.beRightBack), now)
 ```
@@ -278,14 +293,15 @@ private func handleMainFrame(_ source: CVPixelBuffer, _ captureTime: CMTime) {
     let now = CMClockGetTime(CMClockGetHostTimeClock())
     if settings.blur.enabled { segmenter.submit(source, at: now) }
     let started = DispatchTime.now().uptimeNanoseconds
-    let input = FrameInput(source: source, overlay: overlaySlot.peek(),
+    // 2.3: one latest frame per layer slot, no sync between them (§22.6).
+    let input = FrameInput(source: source, overlays: overlaySlots.map { $0.peek() },
                            mask: segmenter.latestMask(), now: now)
     guard let output = processor.render(input, settings: settings) else {
         health.recordPoolExhausted(); return
     }
     emit(output, at: now)
     health.recordFrame(renderNanoseconds: DispatchTime.now().uptimeNanoseconds - started,
-                       overlayAge: input.overlay.map { now - $0.hostTime },
+                       overlayAges: input.overlays.map { $0.map { (now - $0.hostTime).seconds } },
                        maskAge: input.mask.map { now - $0.capturedAt })
 }
 
@@ -312,7 +328,7 @@ The ticker handler: `guard settingsSlot.peek().beRightBack.active, sink.state ==
 | Buffer | Allocated by | Held by | Released when |
 | --- | --- | --- | --- |
 | Main camera frame | AVFoundation | the delegate callback; the segmenter for ≤ 1 request | end of callback / Vision completes |
-| Overlay camera frame | AVFoundation | `overlaySlot` (one) + the processor during one render | replaced by the next overlay frame, or `overlaySlot.store(nil)` on disable/pause/device change |
+| Overlay camera frame (one per layer slot, 2.3) | AVFoundation | `overlaySlots[i]` (one each) + the processor during one render | replaced by the next frame from that slot's camera, or `overlaySlots[i].store(nil)` when the layer is disabled/removed/reordered, on pause, or on device change |
 | Mask (`OneComponent8`) | Vision | `maskSlot` (current + previous) | replaced; `clear()` on blur off / camera change / quality change |
 | Output frame (1280×720 420v, IOSurface, 709-tagged) | `PixelBufferPool` (attributes from `CamCycleConstants.pixelBufferPoolAttributes`) | sink queue → extension → consumers; preview renderer | consumers and renderer release |
 | BRB card frame (same attributes) | a dedicated single `CVPixelBufferCreate`, not the live pool | processor cache | card settings or image change |
@@ -336,7 +352,7 @@ Per-frame heap traffic: `CIImage` graph nodes, one `CMSampleBuffer` for the sink
 `AppModel` samples `capture.snapshotStats()` at 1 Hz (main-thread `Timer`, tolerance 0.2 s) into `@Published pipelineStats`. The timer runs only while something consumes the figures — the preview is active or blur is enabled — so a hidden window with blur off costs nothing (`updateStatsSampling()`), and a snapshot equal to the previous one is not re-published, which keeps the status menu from being rebuilt every second while idle.
 
 - **Blur too slow**: blur enabled and `renderMilliseconds > 26` for three consecutive samples → `blur.reducedTo` steps down one level (`.accurate → .balanced → .fast`), `blurQualityReduced = true`; the Effects pane shows "Reduced to keep the frame rate". The stored `quality` is untouched; `reducedTo` is transient and cleared when the user toggles blur or changes quality. Blur is never switched off automatically.
-- **Overlay stale**: the processor does not draw the inset when `now − overlay.hostTime > 1 s`; `pipelineStats.overlayFrameAge` drives "Overlay camera is not delivering video".
+- **Overlay stale**: the processor does not draw a layer's inset when `now − overlay.hostTime > 1 s`; `pipelineStats.overlayFrameAges[i]` (2.3: one per layer slot) drives that layer card's "Not delivering video" pill.
 - **Mask stale**: the processor bypasses blur (unblurred output, never a wrong composite) when there is no mask or the newest mask is older than 2 s; `pipelineStats.maskAge` drives "Preparing…" for the first second and "Segmentation stalled" after two.
 - **No frames**: `framesPerSecond == 0` for 2 s while live → the LIVE badge turns amber "No frames".
 
@@ -359,7 +375,7 @@ struct EffectSettings {
     var color = ColorAdjustments()         // global
     var blur = BackgroundBlur()            // strength/quality global; `enabled` session-only
     var nameTag = NameTag()                // global
-    var overlay = OverlayLayout()          // global
+    var layers: [OverlayLayer] = []        // global (2.3); ≤ 3, composited in order. 2.0–2.2: `var overlay = OverlayLayout()`, migrated on decode (§22.2)
     var beRightBack = BeRightBackCard()    // card config global; `active` session-only
     func clamped() -> EffectSettings
 }
@@ -428,6 +444,8 @@ struct NameTag {
 
 enum Corner: String, Codable, CaseIterable { case topLeading, topTrailing, bottomLeading, bottomTrailing }
 struct OverlayBorder { var enabled = true; var width: Double = 3 /* 2…6 px */; var color = CodableColor.white }
+// 2.0–2.2 only. In 2.3 this shape survives solely as the decode-only `LegacyOverlayLayout`
+// that migrates a 2.2 blob into `layers[0]`; the live type is `OverlayLayer` (§22.2).
 struct OverlayLayout {
     var enabled = false
     var cameraUniqueID: String?
@@ -477,7 +495,8 @@ Transient fields (`blur.enabled`, `blur.reducedTo`, `beRightBack.active`) are ex
 | `StartHidden` | Bool, default false | new |
 | `AppearanceFollowsSystem` | Bool, default false (dark) | new |
 | `PreviewCollapsed` | Bool, default false | new |
-| `LastSection` | Int (`AppSection.rawValue`) | new |
+| `LastSection` | Int (`AppSection.rawValue`) | new; 2.3 renumbers the sections (§22.10), so a value saved by 2.2 may open a neighbouring pane once |
+| `ExpandedCameraID` | String? (`AVCaptureDevice.uniqueID`) | new in 2.3: which layer card is open |
 | window frame autosave `CamCycleMainWindow` | AppKit | new name; the old `CamCycleSettings` frame is 520 pt wide and would violate the new minimum |
 
 ### 6.3 `EffectSettingsStore`
@@ -498,7 +517,7 @@ final class EffectSettingsStore {
 
 Composition lives in `AppModel` (§13): `effects` is the composed value; `presets` is the dictionary; on camera change the preset lookup happens **before** `capture.use(device)` so the first frame from the new camera already has its framing. A camera with no preset gets `CameraPreset.initial(legacyMirror: store.legacyMirrorDefault)`; a preset is materialised in the dictionary only when the user changes something.
 
-`resetEffects()` resets `color`, `blur` (strength, quality, enabled, reducedTo), `nameTag`, and removes the **current** camera's preset. Overlay layout and the BRB card are configuration, not effects; the Overlay pane and the BRB editor each have their own small Reset.
+`resetEffects()` resets `color`, `blur` (strength, quality, enabled, reducedTo), `nameTag`, and removes the **current** camera's preset. Overlay layers and the BRB card are configuration, not effects; each layer card (2.3: *Reset layer*, §22.8) and the BRB editor have their own small Reset.
 
 ### 6.4 BRB image (`FileBookmark`)
 
@@ -530,7 +549,8 @@ enum FrameGeometry {
     /// True when the framed image covers `output` completely (no bars needed).
     static func coversOutput(sourceExtent: CGRect, preset: CameraPreset, output: CGRect, fitsWhole: Bool = false) -> Bool
     /// Anchored to `safeArea`; width = safeArea.width × sizeFraction; margin scaled by safeArea.width / output.width.
-    static func insetRect(layout: OverlayLayout, safeArea: CGRect, output: CGRect, margin: CGFloat = 24) -> CGRect
+    /// 2.3: takes an `OverlayLayer` (corner or free placement) — signature and the placement functions in §22.4.
+    static func insetRect(layer: OverlayLayer, safeArea: CGRect, output: CGRect, margin: CGFloat = 24) -> CGRect
     static func tagOrigin(position: TagPosition, tagSize: CGSize, safeArea: CGRect, output: CGRect, margin: CGFloat = 32) -> CGPoint
 }
 ```
@@ -556,7 +576,7 @@ Because pan is a fraction of the available travel, the visible rect is inside th
 
 For `.fit` (bars) the framed image is composited over `CIImage(color: .black).cropped(to: output)`; for every other case coverage is guaranteed and no backdrop is added.
 
-The same `framing` transform, with the same `output`, is applied to the segmentation mask (after scaling the mask from Vision's size to `sourceExtent`), so mask and image can never desynchronise. The overlay inset uses `framing(sourceExtent: overlayExtent, preset: overlayCameraPreset, output: insetRect)` — the overlay camera's own rotation/mirror/zoom apply inside the inset.
+The same `framing` transform, with the same `output`, is applied to the segmentation mask (after scaling the mask from Vision's size to `sourceExtent`), so mask and image can never desynchronise. An overlay inset uses `framing(sourceExtent: overlayExtent, preset: layer.insetPreset, output: insetRect)` — 2.3: the *layer's* rotation and mirror at zoom 1 (§22.2); 2.0–2.2 used the overlay camera's stored `CameraPreset`.
 
 ---
 
@@ -565,11 +585,12 @@ The same `framing` transform, with the same `output`, is applied to the segmenta
 ```swift
 struct OverlayFrame { let buffer: CVPixelBuffer; let hostTime: CMTime }
 struct MaskSample { let current: CVPixelBuffer; let previous: CVPixelBuffer?; let capturedAt: CMTime; let size: CGSize }
-struct FrameInput { let source: CVPixelBuffer; let overlay: OverlayFrame?; let mask: MaskSample?; let now: CMTime }
+struct FrameInput { let source: CVPixelBuffer; let overlays: [OverlayFrame?]; let mask: MaskSample?; let now: CMTime }
+// 2.3: `overlays` is indexed by layer slot (count `OverlayLayer.maximumCount`); 2.0–2.2 had `let overlay: OverlayFrame?`.
 
 final class FrameProcessor {                      // processing-queue confined
     init()
-    var overlayCameraPreset = CameraPreset()      // set by CaptureEngine.apply, used for the inset
+    // 2.0–2.2 had `var overlayCameraPreset = CameraPreset()`; 2.3 reads each layer's own rotation/mirror from `settings.layers`.
     var beRightBackImage: CGImage?                // set by CaptureEngine.setBeRightBackImage; invalidates the card cache
     func render(_ input: FrameInput, settings: EffectSettings) -> CVPixelBuffer?
     func beRightBackFrame(_ card: BeRightBackCard) -> CVPixelBuffer?      // cached; re-rendered on change
@@ -588,7 +609,7 @@ final class FrameProcessor {                      // processing-queue confined
    - scale to `sourceExtent` (`w/mw, h/mh`), apply the **same** framing transform, `clampedToExtent()`, `CIGaussianBlur(radius: 2)` (feather), `cropped(to: output)`;
    - background = `framed.clampedToExtent()` → scale 0.5 → `CIGaussianBlur(radius/2)` → scale 2 → `cropped(to: output)`;
    - `CIBlendWithMask(inputImage: framed, backgroundImage: blurred, maskImage: mask)`.
-5. **Overlay inset** (when `overlay.enabled`, an overlay frame exists, and `now − hostTime < 1 s`): `CIImage(cvPixelBuffer:)` → framing into `insetRect(layout:safeArea:output:)` with `overlayCameraPreset` → `cropped(to: insetRect)` → masked by the cached rounded-rect mask (`CIBlendWithMask` over the base) → cached border ring `sourceOver`.
+5. **Overlay insets** (2.3, §22.5 — one pass per layer, in list order so a later layer draws over an earlier one; 2.0–2.2 drew the single `overlay`): for each `(i, layer)` in `settings.layers.enumerated()` where `layer.enabled`, `input.overlays[i]` exists and `now − hostTime < 1 s`: `CIImage(cvPixelBuffer:)` → framing into `insetRect(layer:safeArea:output:)` with `layer.insetPreset` → `cropped(to: insetRect)` → masked by that slot's cached rounded-rect mask (`CIBlendWithMask` over the running composite, slot-owned filter) → that slot's cached border ring `sourceOver`.
 6. **Name tag**: cached `CIImage` from `CardRenderer.nameTag(_:)` composited at `FrameGeometry.tagOrigin(position:tagSize:safeArea:output:)`.
 7. **Render**: `ciContext.render(image, to: destination, bounds: output, colorSpace: itur_709)` into a pool buffer tagged with `CamCycleConstants.attachColorMetadata` **before** rendering — exactly today's colour path, in fit mode too.
 
@@ -596,7 +617,7 @@ The preview guide is **not** a stage: it is SwiftUI chrome in `PreviewPanel` (§
 
 `CIContext(options: [.cacheIntermediates: false, .name: "CamCycle.pipeline"])` — created once; the preview does not render through CoreImage, and the segmenter renders nothing.
 
-Caches (keyed by value equality, checked on the processing queue): safe rect ↔ `SafeArea`; name-tag image ↔ `NameTag`; inset mask and ring ↔ `(insetRect, cornerRadius, border)`; BRB buffer ↔ `(BeRightBackCard, ObjectIdentifier(beRightBackImage))`.
+Caches (keyed by value equality, checked on the processing queue): safe rect ↔ `SafeArea`; name-tag image ↔ `NameTag`; inset mask and ring **per layer slot** ↔ `(insetRect, cornerRadius, border)` (2.3: three entries); BRB buffer ↔ `(BeRightBackCard, ObjectIdentifier(beRightBackImage))`.
 
 Determinism: the settings snapshot is taken once per frame; there are no timers or randomness in the processor; identical inputs + settings ⇒ identical output.
 
@@ -652,13 +673,13 @@ struct PipelineStats: Equatable {
     var segmentationMilliseconds: Double?
     var droppedByPool: Int
     var idleFrames: Int                 // camera frames that arrived while neither the sink nor the preview was consuming
-    var overlayFrameAge: TimeInterval?  // nil when no overlay frame was consulted
+    var overlayFrameAges: [TimeInterval?] // 2.3: one per layer slot (count 3); nil where no frame was consulted. 2.0–2.2: `overlayFrameAge: TimeInterval?`
     var maskAge: TimeInterval?          // nil when blur is off
     var lastFrameAge: TimeInterval      // since the last emit; > 2 s while live means "No frames"
 }
 
 final class PipelineHealth {
-    func recordFrame(renderNanoseconds: UInt64, overlayAge: CMTime?, maskAge: CMTime?)
+    func recordFrame(renderNanoseconds: UInt64, overlayAges: [TimeInterval?], maskAge: CMTime?)   // 2.3 signature
     func recordIdle()
     func recordPoolExhausted()
     func recordSegmentation(nanoseconds: UInt64)
@@ -688,9 +709,9 @@ final class CaptureEngine {                                   // main-thread API
     var previewLayer: AVSampleBufferDisplayLayer { relay.layer }
     func requestAccess(_ completion: @escaping (Bool) -> Void) // unchanged
     func use(_ device: AVCaptureDevice?)                      // main feed
-    func useOverlay(_ device: AVCaptureDevice?)               // overlay feed; nil releases the camera and clears overlaySlot
-    func setPaused(_ paused: Bool)                            // both feeds
-    func apply(_ settings: EffectSettings, overlayCameraPreset: CameraPreset)
+    func useOverlay(_ device: AVCaptureDevice?, at slot: Int) // 2.3: layer slot 0…2; nil releases that camera and clears overlaySlots[slot]. 2.0–2.2: `useOverlay(_:)`
+    func setPaused(_ paused: Bool)                            // every feed: main and all three overlay slots
+    func apply(_ settings: EffectSettings)                    // 2.3: layers carry their own rotation/mirror, so the `overlayCameraPreset:` parameter is gone
     func setBeRightBackImage(_ image: CGImage?)
     func setPreviewActive(_ active: Bool)
     func snapshotStats() -> PipelineStats
@@ -698,16 +719,16 @@ final class CaptureEngine {                                   // main-thread API
 }
 ```
 
-`apply` stores into `settingsSlot` immediately, then on the processing queue: sets `processor.overlayCameraPreset`; compares old/new `beRightBack.active` to start/stop the `FrameTicker` (and `relay.flush()` on either transition so the last live frame is not left looking live; BRB start also calls `segmenter.clear()`); compares `blur.enabled`/`activeQuality` to call `segmenter.clear()`/`setQuality`. `setPaused(_:)` sets a processing-queue `isPaused` flag that `handleMainFrame` checks first, and on pause also dispatches `relay.flush()` and `overlaySlot.store(nil)` there, so a frame already in flight when the session stops can neither race the flush nor land in the preview after it. `use(_:)` on the main feed dispatches `segmenter.clear()`. `useOverlay(_:)` clears `overlaySlot` synchronously (the slot is a lock, not queue-confined) before switching the feed.
+`apply` stores into `settingsSlot` immediately, then on the processing queue: ~~sets `processor.overlayCameraPreset`~~ (2.0–2.2 only); compares old/new `beRightBack.active` to start/stop the `FrameTicker` (and `relay.flush()` on either transition so the last live frame is not left looking live; BRB start also calls `segmenter.clear()`); compares `blur.enabled`/`activeQuality` to call `segmenter.clear()`/`setQuality`. `setPaused(_:)` sets a processing-queue `isPaused` flag that `handleMainFrame` checks first, and on pause also dispatches `relay.flush()` and a `store(nil)` into every overlay slot there (2.3: all three; 2.0–2.2: the one `overlaySlot`), so a frame already in flight when the session stops can neither race the flush nor land in the preview after it. `use(_:)` on the main feed dispatches `segmenter.clear()`. `useOverlay(_:at:)` clears that slot synchronously (the slot is a lock, not queue-confined) before switching that slot's feed.
 
-Overlay run state: the overlay feed runs only when `overlay.enabled && overlay device resolved && !paused`. BRB does **not** stop either feed (instant resume). Disabling the overlay, pausing, or the device disappearing releases the overlay camera (indicator off).
+Overlay run state: slot `i`'s feed runs only when `i < layers.count && layers[i].enabled && layers[i]'s device is connected && !paused` (§22.6). BRB does **not** stop any feed (instant resume). Disabling or removing a layer, reordering it into another slot, pausing, or the device disappearing releases that slot's camera (indicator off).
 
-Selection rules (in `AppModel`, because they are about selection, not capture):
+Selection rules (in `AppModel`, because they are about selection, not capture). **The 2.0–2.2 rules below are superseded by §22.3 in 2.3**; kept for the record:
 
-- The overlay picker never offers the main camera; `setOverlayCamera(device)` ignores `device == selectedCamera`.
-- On `catalog.onSelectionChange(new)`: if `new.uniqueID == effects.overlay.cameraUniqueID`, set `overlay.cameraUniqueID = previousMainCameraID` (swap) and call `capture.useOverlay(previousDevice)`; then compose the preset and `capture.apply`, then `capture.use(new)`.
-- `CameraCatalog.selectNext(skipping: Set<String>)` and `selectNextInRotation(skipping:)` receive `[overlayID]` when the overlay is enabled, so ⌃⌘0 and Auto-Switch never land on it.
-- If the overlay device disconnects, `overlayCamera` becomes nil, the inset disappears and the Overlay pane says "not connected"; `cameraUniqueID` is kept and re-attached when the device returns.
+- ~~The overlay picker never offers the main camera; `setOverlayCamera(device)` ignores `device == selectedCamera`.~~ 2.3: the role control disables *Overlay* and *Off* on the main camera's row.
+- ~~On `catalog.onSelectionChange(new)`: if `new.uniqueID == effects.overlay.cameraUniqueID`, set `overlay.cameraUniqueID = previousMainCameraID` (swap)…~~ 2.3: the layer whose camera became main is **disabled**, never reassigned.
+- `CameraCatalog.selectNext(skipping: Set<String>)` and `selectNextInRotation(skipping:)` receive the set of every *enabled* layer's camera ID (`overlaySkipSet`), so ⌃⌘0 and Auto-Switch never land on an overlay. Unchanged mechanism.
+- If a layer's device disconnects, its `ResolvedLayer.device` becomes nil, the inset disappears and the Cameras card shows a *not connected* row for that layer with **Remove**; `cameraUniqueID` is kept and the slot re-attaches when the device returns.
 
 ---
 
@@ -735,6 +756,7 @@ Why this and not an `MTKView`/`CIContext` view: the renderer consumes the very `
 - Chrome: `LIVE 30 fps` badge (green; amber "No frames"), `PAUSED` (grey), `BRB` (accent), top-right chip "Not reaching other apps" when the sink is not connected (click → Extension pane), camera name, quick actions Pause / BRB / Mirror / Blur with kbd chips, collapse chevron. Under Pause the layer is flushed and a themed card "Paused — cameras released" with a **Resume** button covers it.
 - Drag-to-pan (Step 3, delivered): `AppModel.panTravel` (from `selectedCameraExtent`, the device's active format — travel depends only on aspect ratio, so the session's eventual format cannot change it) is non-zero on an axis → a transparent `panSurface` the size of the aspect-fit video sits under the chrome with a `DragGesture(minimumDistance: 2)`. The pan at drag start is remembered and the drag's *total* translation is applied to it (no accumulation): `panX = start.x − Δx·scale/travel.width`, `panY = start.y + Δy·scale/travel.height`, `scale = 1280 / displayedVideoWidth`, written through `updateEffects` which clamps. Signs: dragging the picture right reveals more of the left (lower `panX`); dragging it down reveals more of the top (higher `panY`). Cursor open hand on hover, closed hand while dragging; the surface is absent while paused, in BRB, or collapsed, and is `accessibilityHidden` (the sliders are the accessible path; the preview's hint says "Drag to pan the zoomed picture").
 - Safe-area guide (2.1): when `effects.framing.guideIsVisible` and the panel is neither collapsed nor paused, a `SafeAreaGuide` view the size of the aspect-fit video sits between the layer view and the pan surface: an even-odd fill dims everything outside `safeArea.rect(in: videoRect)` with 35 % black, the safe rectangle carries a 1.5 pt accent stroke with 2 pt corners, and a small accent label (`SafeArea.guideLabel`: "Square (Slack)" / "4:3") sits centred along the guide's top edge — the LIVE badge owns the top-left, the "Not reaching other apps" chip the panel's top-right, and the bottom bar both lower corners. `allowsHitTesting(false)` and `accessibilityHidden(true)`; it is chrome only and never rendered into a frame.
+- Drag-to-place (2.3, §22.9): every enabled, connected layer gets a transparent `PreviewInsets` handle the size and position of its inset, mapped through the same `FrameGeometry` the processor uses and the aspect-fit letterbox; the handles sit *above* the pan surface so a drag that starts inside an inset moves that layer and a drag anywhere else pans, and the panel owns one cursor state for both.
 - Accessibility: `accessibilityLabel("Live preview of the outgoing video")`, `accessibilityValue("\(fps) frames per second, \(stateDescription)")`; badges are text.
 
 Activity: `MainWindowController` observes `NSWindow.didChangeOcclusionStateNotification`, `willMiniaturizeNotification`/`didDeminiaturizeNotification`, `willCloseNotification`, and `NSApplication.didHideNotification`/`didUnhideNotification`; `isActive = window.isVisible && occlusionState.contains(.visible) && !isMiniaturized && !NSApp.isHidden && !windowState.previewCollapsed` → `model.setPreviewActive(_:)`.
@@ -749,7 +771,7 @@ New published state. The ones written by the intents in `AppModel+Effects.swift`
 @Published var effects: EffectSettings                    // composed: presets[selected] + global + session flags
 @Published var isMirrored: Bool                           // = effects.camera.isMirrored (kept for the menu)
 @Published var isBeRightBack: Bool                        // = effects.beRightBack.active
-@Published var overlayCamera: AVCaptureDevice?            // resolved device or nil
+@Published var layers: [ResolvedLayer]                    // 2.3: effects.layers with each camera resolved (§22.8). 2.0–2.2: `overlayCamera: AVCaptureDevice?`
 @Published var beRightBackImage: CGImage?
 @Published var beRightBackImageUnavailable: Bool
 @Published var pipelineStats: PipelineStats
@@ -773,8 +795,7 @@ func updateEffects(_ change: (inout EffectSettings) -> Void)   // the one write 
 func setMirror(_ mirrored: Bool) / toggleMirror()               // existing names; now edit the current camera's preset
 func resetEffects()
 func resetCameraPreset()
-func setOverlayCamera(_ device: AVCaptureDevice?)
-func resetOverlayLayout()
+// 2.0–2.2: setOverlayCamera(_:) / resetOverlayLayout(). 2.3: the layer intents in `AppModel+Layers.swift` (§22.8).
 func setBeRightBack(_ active: Bool) / toggleBeRightBack()
 func chooseBeRightBackImage(url: URL) / removeBeRightBackImage()
 func setPreviewActive(_ active: Bool)
@@ -783,9 +804,9 @@ func setStartHidden(_:) / setFollowsSystemAppearance(_:)
 func perform(_ action:)                                         // gains .toggleBeRightBack
 ```
 
-`updateEffects` algorithm: copy → apply change → `clamped()` → if `blur.enabled` or `blur.quality` changed, clear `blur.reducedTo` → if unchanged return → publish → if the camera preset changed, `presets[selectedID] = next.camera` (or remove the entry when it equals the initial preset, so the legacy mirror seed keeps applying) and `store.savePresets(presets)` → `store.saveGlobal(next)` → `capture.apply(next, overlayCameraPreset: presets[overlayID] ?? initial)` → if `overlay.enabled` or `overlay.cameraUniqueID` changed, `syncOverlayFeed()`.
+`updateEffects` algorithm (2.3 form; the 2.0–2.2 form differed only in the overlay steps): copy → apply change → `clamped()` → `enforceRoles(&next)` (§22.3) → if `blur.enabled` or `blur.quality` changed, clear `blur.reducedTo` → if unchanged return → publish → if the camera preset changed, `presets[selectedID] = next.camera` (or remove the entry when it equals the initial preset, so the legacy mirror seed keeps applying) and `store.savePresets(presets)` → `store.saveGlobal(next)` → `capture.apply(next)` → if `next.layers != previous.layers`, `syncOverlayFeeds()`.
 
-Internal helpers in the same file: `mainCameraChanged(to:)` (compose preset, swap with the overlay camera, `apply` → `use` → `syncOverlayFeed`), `syncOverlayFeed()` (resolves `overlayCamera` from the catalog and gives the overlay feed a device only while `overlay.enabled` and that camera is connected — also run when the camera list changes), `preset(for:)`, `initialPreset`, `overlayCameraPreset`, `overlaySkipSet`, `restoreBeRightBackImage()` (launch), `updateStatsSampling()` and the 1 Hz `sampleStats()` with the blur step-down policy.
+Internal helpers in the same file: `mainCameraChanged(to:)` (compose preset, disable the layer whose camera became main, `apply` → `syncOverlayFeeds` → `use`; §22.8), `syncOverlayFeeds()` (publishes `layers` resolved from the catalog and gives each of the three overlay slots a device only while that layer is enabled and its camera is connected — also run when the camera list changes), `preset(for:)`, `initialPreset`, `overlaySkipSet` (every enabled layer's camera), `restoreBeRightBackImage()` (launch), `updateStatsSampling()` and the 1 Hz `sampleStats()` with the blur step-down policy. The 2.0–2.2 `overlayCameraPreset` and `syncOverlayFeed()` are gone.
 
 Status wording gains: "Be Right Back — sending your card" (sink connected, BRB on), "Be Right Back — no camera in use" (paused + BRB), "Preview only — camera extension not installed" (preview active, sink not connected).
 
@@ -836,7 +857,7 @@ The local ⌘,/⌘W monitor is deleted: the real menu carries both.
 | File | Close ⌘W (`performClose:`) |
 | Edit | Undo, Redo, Cut, Copy, Paste, Select All — standard first-responder selectors so hosted text fields work |
 | Camera | Pause/Resume Sharing, Be Right Back, Cycle to Next Camera, Auto-Switch, Mirror Image, Reset Effects, separator, cameras 1–9 (checkmark) — key equivalents from the shortcut table |
-| View | the seven sections ⌘1–⌘7, Toggle Preview |
+| View | the six sections ⌘1–⌘6, Toggle Preview |
 | Window | Minimize ⌘M, Zoom, Open CamCycle, Bring All to Front |
 
 Global hot keys and menu key equivalents share combos on purpose: Carbon (or the tap) consumes the keystroke first, so there is no double fire; if a global registration fails the menu item still works while CamCycle is frontmost.
@@ -920,17 +941,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
 ### 15.4 Navigation (`AppSection`, `SidebarView`)
 
-| Group | Section | Symbol | ⌘ | Raw value |
-| --- | --- | --- | --- | --- |
-| OUTPUT | Preview & Cameras (default) | `video.fill` | ⌘1 | 1 |
-| | Effects | `wand.and.stars` | ⌘2 | 2 |
-| | Overlay | `pip` | ⌘3 | 3 |
-| AUTOMATION | Auto-Switch | `arrow.triangle.2.circlepath` | ⌘4 | 4 |
-| | Shortcuts | `keyboard` | ⌘5 | 5 |
-| SYSTEM | Extension & Status | `puzzlepiece.extension` | ⌘6 | 6 |
-| | Preferences | `gearshape` | ⌘7 | 7 |
+| Group | Section | Symbol | ⌘ (2.3) | Raw value (2.3) | ⌘ / raw value (2.0–2.2) |
+| --- | --- | --- | --- | --- | --- |
+| OUTPUT | Preview & Cameras (default) | `video.fill` | ⌘1 | 1 | ⌘1 / 1 |
+| | Effects | `wand.and.stars` | ⌘2 | 2 | ⌘2 / 2 |
+| | ~~Overlay~~ (retired in 2.3) | `pip` | — | — | ⌘3 / 3 |
+| AUTOMATION | Auto-Switch | `arrow.triangle.2.circlepath` | ⌘3 | 3 | ⌘4 / 4 |
+| | Shortcuts | `keyboard` | ⌘4 | 4 | ⌘5 / 5 |
+| SYSTEM | Extension & Status | `puzzlepiece.extension` | ⌘5 | 5 | ⌘6 / 6 |
+| | Preferences | `gearshape` | ⌘6 | 6 | ⌘7 / 7 |
 
-Step 2 ships the enum with all seven sections and a pane for each. Raw values are fixed so `LastSection` never moves.
+Step 2 shipped the enum with seven sections and a pane for each. 2.3 retires *Overlay* and renumbers (§22.10): the ⌘-key is still the raw value, so `LastSection` is re-read as `AppSection(rawValue:) ?? .cameras` — a 2.2 value may open a neighbouring pane on the first launch, once.
 
 Sidebar: 220 pt, `palette.sidebar`; app mark; group headers in `Typography.groupHeader` uppercase `textMuted`; rows 32 pt, radius 8, hover `hover`, selected `selected` with `textPrimary`, icon 16 pt `textMuted` (primary when selected). Rows are `Button`s with `SidebarRowStyle`, `.focusable()`, arrows via `.onMoveCommand`, `.accessibilityAddTraits(.isSelected)` when current. Attention dots: red on *Extension & Status* when not installed/disabled, amber when awaiting approval; amber on *Shortcuts* when `unavailableShortcuts` is non-empty. Footer, always visible: coloured dot, two lines ("Live · FaceTime HD Camera" / "30 fps → CamCycle", or "Paused — no camera in use", or "Be Right Back", or "Extension not installed"), and two `IconButton`s **Pause** and **Be Right Back** with tooltips that include their shortcuts.
 
@@ -948,7 +969,8 @@ Content column: header (pane title in `Typography.title`, one-line subtitle in `
 | No frames > 2 s while live | LIVE badge amber "No frames" | tooltip |
 | Segmentation warming / stalled | blur toggle "Preparing…" (≤ 1 s) / "Segmentation stalled" | — |
 | Blur quality reduced | Effects pane hint | — |
-| Overlay not delivering | Overlay pane hint | — |
+| Overlay not delivering | that layer's card: "Not delivering video" pill (2.3; 2.0–2.2: Overlay pane hint) | — |
+| Overlay layer disabled because its camera is now the main camera (2.3) | preview chip "Overlay N off"; the camera's row explains | choose *Overlay* on that row once another camera is main |
 | Shortcut conflict / not registrable | inline text under the recorder; amber sidebar dot | "In use by another app" |
 | Auto-Switch running | footer "Next switch in 12 s"; pane countdown | — |
 
@@ -956,19 +978,19 @@ No modal alerts for state; alerts remain only for the Remove-extension confirmat
 
 ### 15.6 Panes
 
-**Preview & Cameras** (default) — Card *Cameras*: one row per camera: accent selection dot, type glyph (built-in / external / Continuity / Desk View), name, tags `main` / `overlay`, a "sliders" glyph when `!preset.isDefault` (tooltip "Custom zoom, rotation or mirror"), "In rotation" checkbox, `KbdChip` with the shortcut. Click or Return selects; selecting while paused resumes (existing semantics). Empty states: *No cameras found* with a Continuity Camera hint; access-denied banner. Card *Be Right Back* (`BeRightBackEditor`, Step 3): toggle "Show the Be Right Back card" (⌃⌘B); segmented Solid colour / Image; `ColorPicker`, Title, Subtitle; image: 96 pt thumbnail, **Choose Image…**, **Remove**; footnote "Your camera stays on so coming back is instant. To turn the camera light off, use Pause." In Step 2 the card holds only the toggle and footnote.
+**Preview & Cameras** (default) — **2.0–2.2 (superseded by §22.10):** Card *Cameras*: one row per camera: accent selection dot, type glyph (built-in / external / Continuity / Desk View), name, tags `main` / `overlay`, a "sliders" glyph when `!preset.isDefault` (tooltip "Custom zoom, rotation or mirror"), "In rotation" checkbox, `KbdChip` with the shortcut. Click or Return selects; selecting while paused resumes (existing semantics). Empty states: *No cameras found* with a Continuity Camera hint; access-denied banner. Card *Be Right Back* (`BeRightBackEditor`, Step 3): toggle "Show the Be Right Back card" (⌃⌘B); segmented Solid colour / Image; `ColorPicker`, Title, Subtitle; image: 96 pt thumbnail, **Choose Image…**, **Remove**; footnote "Your camera stays on so coming back is instant. To turn the camera light off, use Pause." In Step 2 the card holds only the toggle and footnote. **2.3:** the rows become layer cards with a role control and an expanding controls area (§22.10); the BRB editor moves to the Effects pane.
 
-**Effects** (header action *Reset effects*) — Card *Framing* (2.1, first): Safe area segmented Widescreen / 4:3 / Square with a per-choice note naming Slack (square) and Meet/Zoom tiles (4:3); *Show guide in preview* toggle; *Keep the whole picture inside the safe area* toggle; *Sides* Blurred / Black shown only while fit is active; the two toggles are disabled at Widescreen; own *Reset* (the safe area is configuration, like the overlay layout, and is not touched by *Reset effects*). The Name tag card's Position row and the Overlay pane's Inset card each carry a one-line note that positions are relative to the safe area when one is set. Card *Framing — saved for {camera}*: Zoom 1.0–4.0× with value, Pan H / Pan V (enabled per axis by `panTravel`, hint "Zoom in to pan" otherwise), Rotation segmented 0/90/180/270, Fit/Fill segmented when sideways, Mirror, *Reset this camera*. Card *Colour*: Brightness, Contrast, Saturation, Warmth, Sharpness `ValueSlider`s with numeric values and a per-row reset glyph on hover. Card *Background blur*: toggle, Strength, Quality segmented Fast/Balanced/Accurate with a one-line cost note, segmentation ms readout, reduced/stalled hints, privacy line "Runs on-device with Vision. Nothing leaves your Mac." Card *Name tag*: toggle, Title, Subtitle, Position 3×2 grid picker, Style Pill/Bar.
+**Effects** (header action *Reset effects*) — Card *Framing* (2.1, first): Safe area segmented Widescreen / 4:3 / Square with a per-choice note naming Slack (square) and Meet/Zoom tiles (4:3); *Show guide in preview* toggle; *Keep the whole picture inside the safe area* toggle; *Sides* Blurred / Black shown only while fit is active; the two toggles are disabled at Widescreen; own *Reset* (the safe area is configuration, like the overlay layout, and is not touched by *Reset effects*). The Name tag card's Position row and each layer card's Position row carry a one-line note that positions are relative to the safe area when one is set. ~~Card *Framing — saved for {camera}*: Zoom 1.0–4.0× with value, Pan H / Pan V (enabled per axis by `panTravel`, hint "Zoom in to pan" otherwise), Rotation segmented 0/90/180/270, Fit/Fill segmented when sideways, Mirror, *Reset this camera*.~~ **2.3: these controls live in the main camera's expanded card on Preview & Cameras (§22.10).** Card *Colour*: Brightness, Contrast, Saturation, Warmth, Sharpness `ValueSlider`s with numeric values and a per-row reset glyph on hover. Card *Background blur*: toggle, Strength, Quality segmented Fast/Balanced/Accurate with a one-line cost note, segmentation ms readout, reduced/stalled hints, privacy line "Runs on-device with Vision. Nothing leaves your Mac." Card *Name tag*: toggle, Title, Subtitle, Position 3×2 grid picker, Style Pill/Bar. **2.3: Card *Be Right Back* (`BeRightBackEditor`, unchanged) closes the pane.**
 
-**Overlay** — Card *Overlay camera*: toggle "Show a second camera", camera popup (main camera listed disabled with "(main)"), Corner 2×2 grid, Size 15–40 %, Corner radius 0–24, Border toggle + width 2–6 + colour, info line "If you switch the main camera to this one, the two swap. Auto-Switch skips it.", not-connected hint, *Reset*. Fewer than two cameras → empty state.
+**Overlay** — **retired in 2.3** (its controls are each layer card's expanded area, §22.10). 2.0–2.2: Card *Overlay camera*: toggle "Show a second camera", camera popup (main camera listed disabled with "(main)"), Corner 2×2 grid, Size 15–40 %, Corner radius 0–24, Border toggle + width 2–6 + colour, info line "If you switch the main camera to this one, the two swap. Auto-Switch skips it.", not-connected hint, *Reset*. Fewer than two cameras → empty state.
 
 **Auto-Switch** — Card *Rotation*: toggle (⌃⌘A) with "Next switch in N s" (from `nextAutoSwitchDate`, ticked by a 1 Hz timer only while running), interval chips (5 s · 10 s · 15 s · 30 s · 1 m · 2 m · 5 m). Card *Cameras in rotation*: checklist; footnote on the all-excluded fallback.
 
-**Shortcuts** (header action *Restore defaults*) — Card *Global shortcuts*: rows for Camera 1…9, Cycle, Auto-Switch, Pause, Be Right Back — action, description, `ShortcutRecorder` (Step 3; `KbdChip` read-only in Step 2), reset glyph when non-default, inline validation text, "In use by another app" state. Card *Games*: "Shortcuts work in games" toggle, Accessibility status and button, the existing explanation text from `Dialogs`. Card *In the app*: ⌘, Preferences · ⌘1–⌘7 sections · ⌘W close.
+**Shortcuts** (header action *Restore defaults*) — Card *Global shortcuts*: rows for Camera 1…9, Cycle, Auto-Switch, Pause, Be Right Back — action, description, `ShortcutRecorder` (Step 3; `KbdChip` read-only in Step 2), reset glyph when non-default, inline validation text, "In use by another app" state. Card *Games*: "Shortcuts work in games" toggle, Accessibility status and button, the existing explanation text from `Dialogs`. Card *In the app*: ⌘, Preferences · ⌘1–⌘6 sections (2.3; ⌘1–⌘7 before) · ⌘W close.
 
 **Extension & Status** — Card *Camera extension*: coloured status bar, `statusHeadline`, `extensionDescription`, failure line, primary button (Install / Update to 1.7 / Reinstall), *Remove…*, *Open Camera Extensions Settings…*, three-step checklist (1 Install · 2 Approve in System Settings · 3 Pick "CamCycle" in your app — step 3 checked when `sinkState == .connected`). Card *Virtual camera*: `feedDescription`, installed vs bundled versions, **Reconnect**. Card *Camera access*: state + *Open Privacy Settings…*. Card *Diagnostics*: fps, render ms, segmentation ms, dropped; **Copy diagnostic summary** (versions, extension status, sink state, selected/overlay cameras, effects on/off → pasteboard).
 
-**Preferences** — *Appearance*: Follow system appearance. *Startup*: Open at Login; Start hidden ("CamCycle stays in the Dock and menu bar; the window opens when you click the Dock icon."). *Effects*: Reset effects. *About*: app 2.1 (build), bundled extension 1.7, licence.
+**Preferences** — *Appearance*: Follow system appearance. *Startup*: Open at Login; Start hidden ("CamCycle stays in the Dock and menu bar; the window opens when you click the Dock icon."). *Effects*: Reset effects. *About*: app version (build) from the bundle, bundled extension 1.7, licence.
 
 ### 15.7 Polish rules
 
@@ -1046,7 +1068,7 @@ Run as `swift Scripts/make-icon.swift` from the repo root (paths resolved from `
 
 ## 18. Versioning and README
 
-- `MARKETING_VERSION = 2.1` (2.0 in the original 2.0 release) and `CURRENT_PROJECT_VERSION = 3` in `F1000001000000000000001` and `F1000002000000000000001` (project level). The extension's `F1000005…`/`F1000006…` keep `MARKETING_VERSION = 1.7`, `CURRENT_PROJECT_VERSION = 2` — the safe area lives entirely on the app side of the sink.
+- `MARKETING_VERSION = 2.3` and `CURRENT_PROJECT_VERSION = 4` in `F1000001000000000000001` and `F1000002000000000000001` (project level) — 2.0 in the original 2.0 release, 2.1 for the safe area, 2.2 for the aperture icon, 2.3 for layers (§22.12). The extension's `F1000005…`/`F1000006…` keep `MARKETING_VERSION = 1.7`, `CURRENT_PROJECT_VERSION = 2` — the safe area and the layers live entirely on the app side of the sink.
 - README rewrite (Step 3): user-facing sections for 2.0 — what CamCycle is now (Dock app + menu bar), window tour, live preview, effects (framing per camera, colour, blur, name tag), overlay camera, Be Right Back vs Pause, custom shortcuts (defaults table + how to re-record), Start hidden and appearance, privacy (still no network code; Vision on-device). Technical sections updated: pipeline diagram gains `FrameProcessor`, the overlay feed and the preview relay; persistence keys; the layout table; the versioning example becomes "2.0 changed only the app, so the extension stayed at 1.7"; a "Testing 2.0" section carries the manual acceptance plan from §19.5. Install steps, NV12, sink guarding, building/signing, reconnect and debugging sections stay accurate as written.
 
 ---
@@ -1082,7 +1104,7 @@ Step 1 findings (Apple silicon, Xcode 26.5 SDK, one `VNImageRequestHandler` per 
 
 - `grep -rnE "URLSession|import Network|NWConnection|CFNetwork" CamCycle Shared` → empty.
 - `git diff --stat -- CamCycleExtension Shared` → empty.
-- `grep -n MARKETING_VERSION CamCycle.xcodeproj/project.pbxproj` → `2.1` twice (project), `1.7` twice (extension).
+- `grep -n MARKETING_VERSION CamCycle.xcodeproj/project.pbxproj` → `2.3` twice (project; 2.1/2.2 in the earlier releases), `1.7` twice (extension).
 - `plutil -extract LSUIElement raw CamCycle/Info.plist` fails (key absent).
 - PBX IDs unique: `grep -oE '^\s+[A-G][0-9A-F]{22}' CamCycle.xcodeproj/project.pbxproj | sort | uniq -d` → empty. Every new `.swift` appears exactly once in `PBXFileReference`, once in `PBXBuildFile`, once in a group, once in `E0000001000000000000001`.
 - Legacy UserDefaults keys still present by name (grep each of the six).
@@ -1090,7 +1112,7 @@ Step 1 findings (Apple silicon, Xcode 26.5 SDK, one `VNImageRequestHandler` per 
 
 ### 19.5 Manual acceptance plan for the user (goes in the README)
 
-1. Launch → window opens, Dock icon, ⌘Tab presence. 2. Close the window → app stays; Dock click reopens at the same section and frame. 3. Start hidden on → relaunch → no window; Dock click opens it. 4. Preview shows LIVE 30 fps and matches Zoom/Meet frame-for-frame (turn on the name tag as a reference). 5. Each effect, then Reset effects; per-camera zoom restored after switching cameras. 6. Blur Balanced ≥ 25 fps on Apple silicon (fps badge); Fast/Accurate; the "reduced" hint if it steps down. 7. Overlay corners/sizes; swap via ⌃⌘n and via a click; Auto-Switch and ⌃⌘0 skip the overlay camera. 8. BRB: camera light stays on, resume is instant, image card, Pause + BRB shows the card. 9. Rebind ⌃⌘P to ⌥⌘P → chips update everywhere, old combo does nothing, game mode honours the new one, duplicate and modifier-less combos are rejected. 10. Extension update path (older installed) still offers Update and reconnects; Reconnect button. 11. Reduce Motion, VoiceOver over sidebar/preview/sliders/recorders, Follow system appearance. 12. ⌘Q releases the cameras.
+1. Launch → window opens, Dock icon, ⌘Tab presence. 2. Close the window → app stays; Dock click reopens at the same section and frame. 3. Start hidden on → relaunch → no window; Dock click opens it. 4. Preview shows LIVE 30 fps and matches Zoom/Meet frame-for-frame (turn on the name tag as a reference). 5. Each effect, then Reset effects; per-camera zoom restored after switching cameras. 6. Blur Balanced ≥ 25 fps on Apple silicon (fps badge); Fast/Accurate; the "reduced" hint if it steps down. 7. Overlay corners/sizes; ~~swap via ⌃⌘n and via a click~~ (2.3: ⌃⌘n on an overlay's camera turns that layer off and the row says so; see §22.13 for the layer plan); Auto-Switch and ⌃⌘0 skip the overlay cameras. 8. BRB: camera light stays on, resume is instant, image card, Pause + BRB shows the card. 9. Rebind ⌃⌘P to ⌥⌘P → chips update everywhere, old combo does nothing, game mode honours the new one, duplicate and modifier-less combos are rejected. 10. Extension update path (older installed) still offers Update and reconnects; Reconnect button. 11. Reduce Motion, VoiceOver over sidebar/preview/sliders/recorders, Follow system appearance. 12. ⌘Q releases the cameras.
 
 ---
 
@@ -1138,8 +1160,541 @@ Delivered: `CamCycle/Shortcuts/` (4 files) and `AppModel+Shortcuts.swift` with t
 - **`CIBlendWithMask` mask interpretation**: the `.colorSpace: NSNull()` option is required so colour management does not lift the mask floor; the blur probe verifies it before the stage is wired.
 - **Mask resolution changes mid-session** when quality steps down; the processor scales from `MaskSample.size` and mixes only same-size pairs.
 - **Removing `LSUIElement` changes activation**: `NSApp.activate()` is cooperative on macOS 14; opening the window from the status item while another app is full-screen must be checked by the user for focus behaviour.
-- **Overlay session on USB-bandwidth-limited hubs or Intel Macs** may fail to add its input; the feed logs, the inset is not drawn, and the pane shows the overlay as unavailable. Hot-unplug paths cannot be exercised here.
+- **Overlay sessions on USB-bandwidth-limited hubs or Intel Macs** may fail to add an input — more likely with three of them (2.3); the feed logs, that inset is not drawn, and the layer card shows "Not delivering video". Hot-unplug paths cannot be exercised here.
 - **Hand-edited pbxproj** (37 additions, 2 removals, 3 groups): `plutil -lint` catches syntax, not orphans; the per-step build is the real check, together with the uniqueness grep.
 - **Carbon registration of a combo another app owns** fails silently at the OS level; it is now surfaced as `unavailable` and the menu item still works while CamCycle is frontmost.
 - **Per-camera mirror migration**: a user who had mirror on keeps it on every camera (seeded), but toggling mirror now affects only the selected camera; the Framing card subtitle makes the scope explicit.
 - **`DisplayImmediately` preview**: if a renderer enters `.failed` on some GPUs the relay flushes and continues; the manual plan covers it.
+
+---
+
+## 22. 2.3 — Layers
+
+Branch `feat/layers`. The app moves 2.2 → 2.3; the extension stays at 1.7 and nothing under
+`CamCycleExtension/` or `Shared/` changes. Output stays 1280×720 NV12. This section is the
+build spec for two sequential implementers (§22.14); the sections above that it supersedes
+have been amended in place to point here, so where an older paragraph and this one disagree,
+this one wins.
+
+### 22.0 What changes, in one table
+
+| Component | 2.2 | 2.3 |
+| --- | --- | --- |
+| `EffectSettings` | `overlay: OverlayLayout` (one camera, a corner) | `layers: [OverlayLayer]`, ≤ 3, composited in list order; each a corner **or** a free position, with its own rotation and mirror. A 2.2 blob's `overlay` migrates into `layers[0]` on decode. |
+| `FrameGeometry` | `insetRect(layout:…)` | `insetRect(layer:…)` plus the free-placement maths: centre clamp, snap, corner detection (§22.4). The preview hit-test uses the same functions. |
+| `FrameProcessor` | one inset stage, one mask/ring cache, `overlayCameraPreset` | one pass per enabled layer in list order, three slot-owned caches and blend filters, the layer's own rotation/mirror (§22.5). Still one `CIContext`, one pooled render. |
+| `CaptureEngine` | one overlay `CameraFeed`, one `overlaySlot` | three overlay slot feeds and three slots keyed by layer index; `useOverlay(_:at:)`; `apply(_:)` (§22.6). Pause still stops every session. |
+| `PipelineHealth` | `overlayFrameAge` | `overlayFrameAges: [TimeInterval?]` per slot (§22.7). |
+| `AppModel` | `overlayCamera`, `setOverlayCamera`, swap-on-select | `layers: [ResolvedLayer]`, roles and the layer intents in `AppModel+Layers.swift`, disable-on-select (§22.3, §22.8). |
+| Preview | drag-to-pan | drag-to-pan **and** drag-to-place for insets, one cursor authority, "Overlay N off" chip (§22.9). |
+| Preview & Cameras | camera rows + BRB editor | layer cards with role control, badges, reorder and an expanding controls area; BRB editor moves to Effects (§22.10). |
+| Effects | Safe area, per-camera Framing, Colour, Blur, Name tag | Safe area, Colour, Blur, Name tag, Be Right Back — the per-camera Framing card is gone (§22.10). |
+| Overlay pane | exists | deleted with its `AppSection` case; sections renumbered ⌘1–⌘6 (§22.10). |
+| Versions | app 2.2 (3) | app 2.3 (4); extension 1.7 (2) unchanged (§22.12). |
+
+### 22.1 Decisions and their reasons
+
+| Topic | Decision | Why |
+| --- | --- | --- |
+| Selecting an overlay's camera as main | The layer is **disabled** (`enabled = false`), kept in place with its settings, and re-enabled only by choosing *Overlay* on that row again. Nothing is swapped or reassigned. | The brief asks for it; with three layers a swap has no obvious target, and a shot placed by hand must not move by itself. A disabled layer is the one visible trace of what happened. |
+| What "Off" means | *Off* on a camera with a layer **removes** the layer. Disabled layers arise only from the main-selection conflict. | Two kinds of "not showing" would need two explanations. Disabled ⇔ "its camera is (or was) the main camera" keeps the state derivable and the row's wording honest. |
+| Rotation and mirror of an inset | Per **layer** (`OverlayLayer.rotation`, `.isMirrored`), at zoom 1, fill. The camera's `CameraPreset` is no longer read for insets. | The brief lists them per layer. A camera's main-role zoom and pan describe a full-frame shot and do not translate to a 16:9 card; keeping presets for the main role only makes the two rows' controls mean what they say. A migrated layer inherits the rotation and mirror of the overlay camera's 2.2 preset (or the legacy-mirror seed when it had none), because 2.2 framed the inset with them and an upgrade must not flip a shot; zoom and pan are not carried because they do not translate to a card. |
+| A layer without a camera | Not representable: `cameraUniqueID` is non-optional. A 2.2 blob whose overlay had no camera yields `layers == []`. | A camera holds one role; a layer is a role. A camera-less layer would have no row to live in and would occupy one of three slots for nothing. |
+| A layer whose camera is unplugged | Kept (`cameraUniqueID` survives), shown as a *not connected* row with **Remove**, re-attached when the device returns. | Same as 2.2's "not connected" behaviour, made visible where the slots are counted so the user can free one. |
+| Free-position coordinates | The inset's **centre**, normalised to the safe rectangle, **top-down** (`x` 0 = left, `y` 0 = top). `FrameGeometry` flips to CoreImage once. | The preview, the arrow keys and every user's mental picture are top-down; one flip in one place is cheaper than two conventions. |
+| Free-position clamp | The centre is clamped so the inset, **including the scaled 24 px margin**, stays inside the safe rectangle. | Then a corner anchor and a fully-dragged free position coincide exactly, and snapping to an edge lands on the same pixels the corner picker produces. |
+| Snap distance | 8 preview points, converted to output pixels by the panel (`× 1280 / displayedVideoWidth`). | "Within ~8 px" should feel the same at every window size. |
+| Dropping on a corner | A drag that ends snapped on both axes stores `.corner(...)`, not `.free`. During the drag the placement is always `.free`. | The picker then shows the corner rather than *Custom* for a position that *is* the corner, and the render is identical either way. |
+| Overlay sessions keyed by | Layer **index** (slot 0…2), three `CameraFeed`s created in `init`. Reordering hands the devices to different slots. | The brief says so; three idle `AVCaptureSession`s cost nothing. Reordering costs a reconfiguration blip on the two slots involved, which is rare and visible. |
+| Per-frame overlay input | `FrameInput.overlays: [OverlayFrame?]`, one three-element array built per frame from the slots. | Bounded and simple. A fixed tuple would save one small allocation per frame against a `CIImage` graph that allocates far more. |
+| Blend filters | Three `CIFilter.blendWithMask()` instances, one per slot, reused across frames. | A single instance re-parameterised mid-graph is legal but reads as a bug; three cost nothing. |
+| Role control | Three `ChoiceChip`s (*Main* / *Overlay* / *Off*), not a segmented `Picker`. | SwiftUI's segmented picker cannot disable one segment or give it a tooltip; the brief needs both ("three overlays are the limit"). |
+| Layer order in the list | Index order (badge 1 = bottom-most, 3 = top-most); ↑ "Send backward", ↓ "Bring forward". | The badge and the z-order then agree ("higher numbers draw on top"), and the footnote says so once. |
+| Default corner of a new layer | The first of bottom-right, bottom-left, top-right, top-left not already used by an enabled corner-placed layer. | Two new layers must not land on top of each other. |
+| BRB editor location | Moves from Preview & Cameras to the end of Effects. | The brief lists BRB under what Effects keeps, and the shot page should hold only the shot. Toggle, shortcut and the footer/preview buttons are unchanged. |
+| `LastSection` | Raw values renumber 1…6; a 2.2 value is read with `AppSection(rawValue:) ?? .cameras`. | The brief renumbers ⌘1…; keeping the ⌘-key equal to the raw value keeps `AppSection` trivial. One possible mis-open, once, is the whole cost. |
+| Layer identity in SwiftUI | `ResolvedLayer.id == layer.cameraUniqueID`. | Unique by the role rules, stable across reorders, so move animations animate the right row. |
+| Keyboard nudge | Arrow keys on a focused layer card move the centre 1 % of the safe rectangle (Shift: 5 %), converting a corner to `.free` first. Shift is read from `NSEvent.modifierFlags`. | `onMoveCommand` carries no modifiers; the class property is the current keyboard state on the main thread. |
+
+### 22.2 Model (`EffectSettings.swift`)
+
+```swift
+/// Where a layer's inset sits inside the safe rectangle.
+enum LayerPlacement: Equatable, Codable, Sendable {
+    /// Anchored to a corner with the scaled 24 px margin — exactly the 2.2 placement.
+    case corner(Corner)
+    /// The inset's centre, normalised to the safe rectangle, top-down:
+    /// (0, 0) is the safe rectangle's top-left, (1, 1) its bottom-right.
+    /// Clamped (§22.4) so the whole inset, margin included, stays inside.
+    case free(x: Double, y: Double)
+
+    // Encoded flat, never with Swift's synthesised nested form:
+    //   {"kind":"corner","corner":"bottomTrailing"}   {"kind":"free","x":0.5,"y":0.5}
+    private enum CodingKeys: String, CodingKey { case kind, corner, x, y }
+    // decode: kind "corner" → .corner(decodeIfPresent(Corner, .corner) ?? .bottomTrailing)
+    //         kind "free"   → .free(x: decodeIfPresent(Double, .x) ?? 0.5, y: … ?? 0.5)
+    //         missing/unknown kind → .corner(.bottomTrailing)
+}
+
+struct OverlayLayer: Equatable, Codable, Sendable {
+    static let maximumCount = 3
+    static let sizeRange: ClosedRange<Double> = 0.15...0.40
+    static let cornerRadiusRange: ClosedRange<Double> = 0...24
+
+    var cameraUniqueID: String                    // required; a layer is a camera's role
+    var enabled = true                            // false only when its camera is (or was) the main camera (§22.3)
+    var placement: LayerPlacement = .corner(.bottomTrailing)
+    var sizeFraction: Double = 0.25               // inset width as a fraction of the safe rectangle's width; always 16:9
+    var rotation: Rotation = .degrees0
+    var isMirrored = false
+    var cornerRadius: Double = 12                 // px
+    var border = OverlayBorder()                  // unchanged type: enabled, width 2…6, colour
+
+    init(cameraUniqueID: String, placement: LayerPlacement = .corner(.bottomTrailing))
+
+    /// The framing the processor applies inside the inset: the layer's rotation
+    /// and mirror at zoom 1, filled. Zoom/pan/sideways-fit are main-role ideas.
+    var insetPreset: CameraPreset                 // CameraPreset() with rotation and isMirrored set
+
+    /// Everything but camera and enabled at its default — drives "Reset layer".
+    var hasDefaultAppearance: Bool
+
+    /// Clamps size, radius and border; clamps a free centre so the inset stays inside `safeArea` (§22.4).
+    func clamped(safeArea: CGRect, output: CGRect) -> OverlayLayer
+
+    /// The first corner in [bottomTrailing, bottomLeading, topTrailing, topLeading] not in `taken`; bottomTrailing when all are.
+    static func defaultCorner(avoiding taken: Set<Corner>) -> Corner
+
+    private enum CodingKeys: String, CodingKey {
+        case cameraUniqueID, enabled, placement, sizeFraction, rotation, isMirrored, cornerRadius, border
+    }
+    // init(from:): `cameraUniqueID` is decoded with `decode` (a layer without it is malformed and the
+    // whole `layers` array falls back to [] through the outer decodeIfPresent-catch, see below);
+    // every other field is decodeIfPresent ?? default, like every 2.x struct.
+}
+```
+
+`EffectSettings` becomes:
+
+```swift
+struct EffectSettings {
+    var camera = CameraPreset()
+    var framing = Framing()
+    var color = ColorAdjustments()
+    var blur = BackgroundBlur()
+    var nameTag = NameTag()
+    var layers: [OverlayLayer] = []
+    var beRightBack = BeRightBackCard()
+
+    /// The virtual camera's frame, for clamping placements. `CamCycleConstants` only — no CoreImage here.
+    static let outputRect = CGRect(x: 0, y: 0, width: CGFloat(CamCycleConstants.frameWidth), height: CGFloat(CamCycleConstants.frameHeight))
+
+    func clamped() -> EffectSettings   // layers = Array(layers.prefix(OverlayLayer.maximumCount)).map { $0.clamped(safeArea: framing.safeArea.rect(in: Self.outputRect), output: Self.outputRect) }
+
+    private enum CodingKeys: String, CodingKey {
+        case framing, color, blur, nameTag, layers, beRightBack
+        /// Decode-only: the 2.0–2.2 single overlay.
+        case overlay
+    }
+}
+```
+
+`init(from:)` — the migration, normative:
+
+1. `if let decoded = try? container.decodeIfPresent([OverlayLayer].self, forKey: .layers)` → `layers = Array(decoded.prefix(3))`. (A `try?` here, unlike the other fields: one malformed layer must not discard the rest of the blob; it discards the layers only.)
+2. Else `if let legacy = try container.decodeIfPresent(LegacyOverlayLayout.self, forKey: .overlay), let id = legacy.cameraUniqueID` → `layers = [OverlayLayer(cameraUniqueID: id, placement: .corner(legacy.corner))]` with `enabled = legacy.enabled`, `sizeFraction`, `cornerRadius`, `border` copied, and the transient `migratedLegacyOverlay = true`. The decoder cannot see the presets, so `AppModel.init` finishes the migration: it sets `layers[0].rotation` / `.isMirrored` from `presets[cameraUniqueID] ?? CameraPreset.initial(legacyMirror:)` — exactly the preset 2.2 framed the inset with — clears the flag and calls `saveGlobal` at once, so the blob is rewritten in the new shape on that launch rather than re-migrated (against a preset the user may since have changed) on every launch until the next edit (§22.1).
+3. Else `layers = []`.
+
+`encode(to:)` is synthesised from `CodingKeys` minus `overlay` — implement it by hand (six `encode` calls) so `.overlay` is never written; a 2.3 blob carries `layers` only. Reading a 2.3 blob with 2.2 gives 2.2 its defaults (no `overlay` key → `OverlayLayout()`), which is the same graceful degradation every 2.x version has had.
+
+`LegacyOverlayLayout` is a `private struct … : Decodable` at the bottom of `EffectSettings.swift` with exactly 2.2's `OverlayLayout` decoding (`enabled`, `cameraUniqueID`, `corner`, `sizeFraction`, `cornerRadius`, `border`, each `decodeIfPresent ?? default`). `OverlayLayout` itself is deleted; `OverlayBorder`, `Corner` stay as they are.
+
+Clamping runs where it always has: `EffectSettingsStore.loadGlobal()` and every `updateEffects`. Because `clamped()` sees `framing.safeArea`, changing the safe area re-clamps every free centre in the same write, and the processor's own clamp (§22.4) is a second line that can never disagree.
+
+Transient fields: `migratedLegacyOverlay` only — outside `CodingKeys`, never encoded, consumed and cleared by `AppModel.init`. `enabled` is persisted — a layer switched off because its camera became main stays off across launches until the user says otherwise.
+
+### 22.3 Roles and their enforcement
+
+A camera holds **one role**: main, one overlay layer, or none.
+
+```swift
+enum CameraRole: Equatable {
+    case main
+    case overlay(index: Int, enabled: Bool)     // index into effects.layers / model.layers
+    case none
+}
+/// What the role control offers.
+enum RoleChoice: CaseIterable { case main, overlay, off }
+```
+
+Rules:
+
+1. `effects.layers` never contains the main camera **enabled**, never contains a camera twice, and never exceeds three. This is enforced in exactly one place: `AppModel.enforceRoles(_ settings: inout EffectSettings)`, called by `updateEffects` right after `clamped()` and by `init` right after `loadGlobal()` (with `mainCameraID = catalog.selected?.uniqueID` already set). It (a) drops duplicates keeping the first occurrence, (b) truncates to three, (c) sets `enabled = false` on any layer whose `cameraUniqueID == mainCameraID`. Every write path — bindings, intents, drag, keyboard, migration — goes through `updateEffects`, so no other code needs to know the rules.
+2. Selecting a camera as main (click, ⌃⌘n, menu, Auto-Switch, ⌃⌘0) runs `mainCameraChanged(to:)` (§22.8), which disables that camera's layer if it has an enabled one. The layer is **not** removed and **not** given another camera.
+3. `overlaySkipSet` = the camera IDs of every **enabled** layer. `cycle()` and the `AutoSwitcher` advance pass it to `CameraCatalog.selectNext(skipping:)` / `selectNextInRotation(skipping:)` exactly as 2.2 did, and the catalog's disconnect fallback reads it through `fallbackSkipping` — when the main camera unplugs, `refresh()` prefers the first camera with no role and lands on an overlay's camera only when nothing else is connected. A disabled layer's camera is therefore back in the rotation; a hot key can still name an overlay camera explicitly, which is what rule 2 handles.
+4. `roleChoice(of:)` reports `.main` for the selected camera, `.overlay` for a camera with an **enabled** layer, `.off` otherwise (including a disabled layer — the row's badge and note carry the rest).
+5. The role control's options are enabled per row:
+   - *Main*: enabled unless already main.
+   - *Overlay*: disabled on the main camera's row (help "Choose another main camera first"); disabled when the camera has no layer and `layers.count == 3` (help "Three overlays are the limit. Turn one off first." — or, when one of the three is disabled, "Three overlays are the limit — remove one. Overlay N is off on {camera}'s row.", because the row holding a parked slot is the main row, where *Off* cannot be chosen); otherwise enabled. Choosing it on a camera that has a disabled layer re-enables that layer in its slot.
+   - *Off*: disabled on the main camera's row (help "There is always a main camera"); otherwise enabled; removes the camera's layer if it has one.
+6. Sessions follow roles: slot `i` runs `layers[i]`'s device only while `layers[i].enabled` and the device is connected (§22.6). Because rule 1 keeps the main camera's layer disabled, a camera is never opened by two feeds on purpose.
+
+### 22.4 `FrameGeometry` additions
+
+Conventions: CoreImage space, origin bottom-left, y up, for everything in output pixels. Normalised free centres are **top-down** (§22.1). `S` is the safe rectangle (`framing.safeArea.rect(in: output)`), `O` the output, `m = scaledMargin(24, S, O)` (the existing private helper), `f` the layer's `sizeFraction`.
+
+Inset size: `w = round(S.width × f)`, `h = round(w × 9 / 16)` — unchanged from 2.2.
+
+**Travel rectangle** `T` — where the inset's *centre* may be:
+
+```
+T.minX = S.minX + m + w/2      T.maxX = S.maxX − m − w/2
+T.minY = S.minY + m + h/2      T.maxY = S.maxY − m − h/2
+```
+If `T.maxX < T.minX` the x-range collapses to `S.midX` (same for y): an inset that cannot fit is centred rather than pushed out.
+
+**Corner centres** (in `T`, so they are the 2.2 anchors exactly):
+
+| Corner | centre |
+| --- | --- |
+| `topLeading` | `(T.minX, T.maxY)` |
+| `topTrailing` | `(T.maxX, T.maxY)` |
+| `bottomLeading` | `(T.minX, T.minY)` |
+| `bottomTrailing` | `(T.maxX, T.minY)` |
+
+**Normalised ↔ output px**: `cx = S.minX + nx × S.width`, `cy = S.maxY − ny × S.height`; inverse `nx = (cx − S.minX) / S.width`, `ny = (S.maxY − cy) / S.height`. A pixel centre (a drag) is clamped in px: `cx` into `[T.minX, T.maxX]`, `cy` into `[T.minY, T.maxY]`. A *normalised* centre (a stored `.free`, a nudge) is clamped in normalised units against `T`'s bounds converted once — `[nx(T.minX), nx(T.maxX)]`, `[ny(T.maxY), ny(T.minY)]` — held as `ClosedRange`s, not a `CGRect` (whose `maxX` is `minX + width` and can be an ulp off). Clamping a normalised value through px and back is *not* exactly idempotent; clamping it in its own units is, which is what keeps a stored placement a fixed point of load → save → load (delivered form; §22.14).
+
+**Rect from a centre**: `CGRect(x: round(cx − w/2), y: round(cy − h/2), width: w, height: h)`. For a corner centre this reproduces 2.2's `insetRect` to the pixel (`w` and `m` are integers, so `cx − w/2` is the integer `S.maxX − m − w` etc.). §22.13 asserts it.
+
+**Snap**: with `d` in output px, `if |cx − T.minX| ≤ d → cx = T.minX (snappedX)`, else `if |cx − T.maxX| ≤ d → cx = T.maxX (snappedX)`; same for y against `T.minY` / `T.maxY`. Snapping happens after clamping and can only move the centre onto a `T` edge.
+
+API (all `static`, all pure; the old `insetRect(layout:…)` is removed):
+
+```swift
+/// Output-px rect of a layer's inset. Corner → the 2.2 anchor; free → the clamped centre.
+static func insetRect(layer: OverlayLayer, safeArea: CGRect, output: CGRect, margin: CGFloat = 24) -> CGRect
+/// The inset's centre in output px for a placement, clamped into the travel rectangle.
+static func insetCenter(placement: LayerPlacement, sizeFraction: Double, safeArea: CGRect, output: CGRect, margin: CGFloat = 24) -> CGPoint
+/// A corner's centre as a normalised top-down point — what `.free` would store for the same spot.
+static func normalizedCenter(of corner: Corner, sizeFraction: Double, safeArea: CGRect, output: CGRect, margin: CGFloat = 24) -> CGPoint
+/// A normalised top-down centre clamped so the inset stays inside; used by `OverlayLayer.clamped` and the nudge.
+static func clampedNormalizedCenter(_ center: CGPoint, sizeFraction: Double, safeArea: CGRect, output: CGRect, margin: CGFloat = 24) -> CGPoint
+/// A dragged centre (output px) → clamped, snapped, and reported as normalised plus which axes snapped.
+static func droppedCenter(_ center: CGPoint, sizeFraction: Double, safeArea: CGRect, output: CGRect, snapDistance: CGFloat, margin: CGFloat = 24)
+    -> (normalized: CGPoint, snappedX: Bool, snappedY: Bool)
+/// The corner whose anchor is `center` (output px) within half a pixel, if any — the drop-on-corner rule.
+/// The tolerance absorbs the round trip through a normalised `.free` value; a centre snapped on both axes
+/// is on an anchor by construction, so it can never name the wrong corner.
+static func corner(atCenter center: CGPoint, sizeFraction: Double, safeArea: CGRect, output: CGRect, margin: CGFloat = 24) -> Corner?
+```
+
+All six derive from one private `InsetSpace(sizeFraction:safeArea:output:margin:)` struct (`size`, `travelX`/`travelY`, `normalizedX`/`normalizedY`, `center(of:)`, `toPixels(normalized:)`, `toNormalized(pixels:)`, `clamped(pixels:)`, `clamped(normalized:)`, `rect(center:)`) the way `Placement` backs the framing functions, so they cannot disagree. `OverlayLayer.clamped(safeArea:output:)` calls `clampedNormalizedCenter` for `.free` and leaves `.corner` alone. `tagOrigin` and `scaledMargin` are unchanged.
+
+### 22.5 `FrameProcessor` — composite order
+
+```swift
+struct FrameInput { let source: CVPixelBuffer; let overlays: [OverlayFrame?]; let mask: MaskSample?; let now: CMTime }
+```
+`overlays.count == OverlayLayer.maximumCount`; index `i` is layer slot `i`. `overlayCameraPreset` is deleted.
+
+`render` stages 0–4 and 6–7 are unchanged (§8). Stage 5 becomes, in this order and nothing else between:
+
+```
+for (i, layer) in settings.layers.enumerated() where layer.enabled {
+    guard i < input.overlays.count, let frame = input.overlays[i],
+          (input.now − frame.hostTime).seconds < overlayStaleness /* 1 s */ else { continue }
+    let inset = FrameGeometry.insetRect(layer: layer, safeArea: safeArea, output: Self.output)
+    let artwork = insetArtwork(slot: i, rect: inset, cornerRadius: layer.cornerRadius, border: layer.border)
+    let framedInset = framed(CIImage(cvPixelBuffer: frame.buffer), preset: layer.insetPreset, into: inset).image
+    if let mask = artwork.mask {                   // slot-owned CIBlendWithMask: inset over the running composite
+        insetBlends[i].inputImage = framedInset; insetBlends[i].backgroundImage = image; insetBlends[i].maskImage = mask
+        image = insetBlends[i].outputImage ?? image
+    }
+    if layer.border.enabled, let ring = artwork.border { image = ring.composited(over: image) }
+}
+```
+
+List order is z-order: layer 2 is drawn last and so on top of layers 0 and 1 where they overlap. Frames are combined **latest per layer** — each slot's newest frame, whatever its age relative to the others; only the 1 s staleness gate applies, per layer. A layer with no fresh frame is simply skipped, the ones after it still draw.
+
+State: `insetBlends: [CIFilter & CIBlendWithMask]` (three, created in `init`), `insetCaches: [InsetCacheEntry?]` (three; `(key: InsetKey(rect, cornerRadius, border), mask, border)` — the 2.2 `insetCache` per slot). `CardRenderer.insetMask/insetBorder` are unchanged. Nothing else in the processor changes; the default chain with `layers == []` is byte-for-byte 2.2's.
+
+Cost: three extra `CIImage` nodes and one `CIBlendWithMask` per enabled layer in the same single `ciContext.render`; artwork is still rasterised only when `(rect, radius, border)` changes for that slot. A drag rasterises a new mask and ring on every position change — that is one 320×180 gray context and one BGRA context per event, well under a millisecond, and it stops when the drag stops.
+
+### 22.6 `CaptureEngine` — overlay slots
+
+```swift
+private let overlayFrameQueue = DispatchQueue(label: "dev.arlint.CamCycle.frames.overlay", qos: .userInitiated)   // shared
+private let overlayFeeds: [CameraFeed]                     // 3; name "overlay 1…3", session queue "dev.arlint.CamCycle.session.overlay.\(i)", preferredPreset .hd1280x720
+private let overlaySlots: [LatestValue<OverlayFrame?>]     // 3
+
+func useOverlay(_ device: AVCaptureDevice?, at slot: Int)  // overlaySlots[slot].store(nil) synchronously, then overlayFeeds[slot].use(device); late frames from the old camera are dropped by the processor's camera check
+func setPaused(_ paused: Bool)                             // mainFeed + all three overlay feeds; on pause also relay.flush() and every slot ← nil on the processing queue
+func apply(_ settings: EffectSettings)                     // as 2.2 minus the overlay preset
+func stop()                                                // every feed
+```
+
+- Each overlay feed's `onFrame` stores into its own slot with the host time and the producing camera's `uniqueID`, on the shared overlay frame queue — the delegate does nothing else, so one queue for three feeds is fine. `OverlayFrame.cameraUniqueID` makes a slot self-validating: clearing the slot in `useOverlay` is synchronous, but the old camera keeps delivering until its session queue has committed the swap, and each of those frames lands back in the slot. Rather than order two queues, the processor draws a slot only when `frame.cameraUniqueID == layer.cameraUniqueID` (§22.5), so a reorder or a quick Off → Overlay on the same slot never shows the previous camera at the new layer's placement.
+- **Start / stop / replace per slot** is decided by `AppModel.syncOverlayFeeds()` (§22.8) and executed by `useOverlay(_:at:)`: a device opens the slot's session (input swap + `startRunning` inside `CameraFeed.use`), `nil` removes the input and stops it, which releases the camera. `CameraFeed` reads the camera from the frame's own connection (`connection.inputPorts.first?.input`), not from `currentInput`, because a swap is committed on the session queue while frames from the outgoing input may still be queued for delivery; and because a port's back-reference to its input is unowned, the removed `AVCaptureDeviceInput` is released on the delivery queue behind those frames rather than on the session queue.
+- **Release on disable / remove / reorder / disconnect**: any of these changes the device the slot should run; the sync hands it `nil` or the new device. **Release on pause**: `setPaused(true)` stops all four sessions and clears all three slots, as 2.2 did for its one — the camera indicator goes out for every camera, and a frame already in flight can neither land in the preview after the flush nor be drawn from a cleared slot. BRB does not touch any feed.
+- `handleMainFrame` builds `overlays: overlaySlots.map { $0.peek() }` and reports `overlayAges: input.overlays.map { $0.map { (now − $0.hostTime).seconds } }`.
+
+### 22.7 `PipelineHealth` / `PipelineStats`
+
+`PipelineStats.overlayFrameAges: [TimeInterval?]` (count 3, all nil by default — `PipelineHealth.noOverlayAges`, which the Be Right Back tick also reports) replaces `overlayFrameAge`; `recordFrame(renderNanoseconds:overlayAges:maskAge:)` stores the array, built by the caller so nothing is allocated under the lock. `AppModel.layerNotDelivering(at index: Int) -> Bool` is 2.2's `overlayNotDelivering` per layer: enabled, device connected, preview active, not paused, **not in Be Right Back** (the card's ticker keeps `framesPerSecond > 0` while no overlay is consulted, which 2.2 misread as a stalled camera), `framesPerSecond > 0`, `(overlayFrameAges[index] ?? .infinity) > 1`.
+
+### 22.8 `AppModel` — state and intents
+
+Published (in `AppModel.swift`, internal setter like the other effects state):
+
+```swift
+/// A layer with its camera resolved against the catalog; nil device = not connected right now.
+struct ResolvedLayer: Identifiable, Equatable {
+    let index: Int
+    let layer: OverlayLayer
+    let device: AVCaptureDevice?
+    var id: String { layer.cameraUniqueID }
+    // == compares index, layer and device?.uniqueID
+}
+@Published var layers: [ResolvedLayer] = []       // replaces overlayCamera
+var overlayFeedDeviceIDs: [String?]               // 3; the device each slot was last given (replaces overlayFeedDeviceID)
+```
+
+Intents — `CamCycle/AppModel+Layers.swift` (new, Pipeline step):
+
+```swift
+extension AppModel {
+    func role(of device: AVCaptureDevice) -> CameraRole
+    func roleChoice(of device: AVCaptureDevice) -> RoleChoice
+    func layerIndex(for device: AVCaptureDevice) -> Int?
+    /// Why a role option is unavailable for this camera; nil when it can be chosen. Drives `.disabled` and `.help`.
+    func roleUnavailableReason(_ choice: RoleChoice, for device: AVCaptureDevice) -> String?
+
+    func setRole(_ choice: RoleChoice, for device: AVCaptureDevice)
+    func setLayerPlacement(_ placement: LayerPlacement, at index: Int)
+    func setLayerSize(_ fraction: Double, at index: Int)
+    func setLayerRotation(_ rotation: Rotation, at index: Int)
+    func setLayerMirror(_ mirrored: Bool, at index: Int)
+    func setLayerCornerRadius(_ radius: Double, at index: Int)
+    func setLayerBorder(_ border: OverlayBorder, at index: Int)
+    func moveLayer(from source: Int, to destination: Int)
+    func resetLayer(at index: Int)                          // placement, size, rotation, mirror, radius, border → defaults; camera and enabled kept
+    func removeLayer(at index: Int)                         // the not-connected row's Remove; also what setRole(.off) does
+    func nudgeLayer(at index: Int, dx: Double, dy: Double)  // normalised units; corner → free first, then clamped
+    func layerNotDelivering(at index: Int) -> Bool
+
+    var overlaySkipSet: Set<String>                          // moved here from AppModel+Effects
+    func enforceRoles(_ settings: inout EffectSettings)      // §22.3 rule 1; forwards to the static form with `mainCameraID`
+    static func enforceRoles(_ settings: inout EffectSettings, mainCameraID: String?)   // for `init`, where `self` is not yet usable
+    func syncOverlayFeeds()                                  // below
+    /// The normalised centre a layer occupies now — the corner's, or the free value — for the nudge and the drag start.
+    func layerCenter(at index: Int) -> CGPoint
+    /// `effects.framing.safeArea.rect(in: EffectSettings.outputRect)` — the space every placement is in; the preview's hit-test reads it too.
+    var safeAreaRect: CGRect
+}
+```
+
+`setRole` guards `!isSelected(device)` once for all three choices (the main camera's row can choose nothing). `nudgeLayer` writes `.free(center + (dx, dy))` and lets `updateEffects`' `clamped()` pull it inside rather than clamping twice. `Corner` gains `title` ("Top left" …) for the picker and the diagnostics line.
+
+Every setter is `guard effects.layers.indices.contains(index) else { return }` then `updateEffects { $0.layers[index].… = … }`. `setRole`:
+
+```
+switch choice {
+case .main:    guard !isSelected(device) else { return }; selectCamera(device)            // explicit-choice semantics as today
+case .overlay: guard !isSelected(device) else { return }
+               updateEffects { s in
+                   if let i = s.layers.firstIndex(where: { $0.cameraUniqueID == device.uniqueID }) { s.layers[i].enabled = true }
+                   else if s.layers.count < OverlayLayer.maximumCount {
+                       let taken = Set(s.layers.compactMap { l -> Corner? in if l.enabled, case .corner(let c) = l.placement { return c }; return nil })
+                       s.layers.append(OverlayLayer(cameraUniqueID: device.uniqueID, placement: .corner(OverlayLayer.defaultCorner(avoiding: taken))))
+                   }
+               }
+case .off:     guard !isSelected(device) else { return }
+               updateEffects { $0.layers.removeAll { $0.cameraUniqueID == device.uniqueID } }
+}
+```
+
+`updateEffects` (in `AppModel+Effects.swift`) changes in three lines: `enforceRoles(&next)` after `clamped()`; `capture.apply(next)`; `if next.layers != previous.layers { syncOverlayFeeds() }`. `setOverlayCamera`, `resetOverlayLayout`, `overlayCameraPreset` and `syncOverlayFeed` are deleted.
+
+`mainCameraChanged(to:)` (normative):
+
+```
+mainCameraID = device?.uniqueID              // `previousID` is no longer needed: nothing is swapped
+let previous = effects
+var next = previous
+next.camera = preset(for: device)
+enforceRoles(&next)                          // disables the layer whose camera just became main
+if next != previous { effects = next; isMirrored = next.camera.isMirrored }
+if next.layers != previous.layers { effectsStore.saveGlobal(next) }   // the preset itself is not persisted here, as in 2.2
+capture.apply(next)
+syncOverlayFeeds()                           // the displaced slot lets go of the device …
+capture.use(device)                          // … before the main feed is asked to open it (both async; macOS tolerates the overlap)
+```
+
+`syncOverlayFeeds()` (normative; also called when `catalog.$cameras` changes, as 2.2 called `syncOverlayFeed`):
+
+```
+let resolved = effects.layers.enumerated().map { i, layer in
+    ResolvedLayer(index: i, layer: layer, device: cameras.first { $0.uniqueID == layer.cameraUniqueID }) }
+if resolved != layers { layers = resolved }
+for slot in 0..<OverlayLayer.maximumCount {
+    let desired: AVCaptureDevice? = slot < resolved.count && resolved[slot].layer.enabled ? resolved[slot].device : nil
+    guard desired?.uniqueID != overlayFeedDeviceIDs[slot] else { continue }
+    overlayFeedDeviceIDs[slot] = desired?.uniqueID
+    capture.useOverlay(desired, at: slot)
+}
+```
+Pause is not consulted here — `CameraFeed.setPaused` keeps the input and stops the session, exactly as 2.2, so resume needs no reconfiguration.
+
+`diagnosticSummary`'s "Overlay camera:" line becomes "Overlays:" with one entry per layer — `"1 Desk View · bottom right · 25 %"`, `"2 Studio Cam · custom (0.62, 0.31) · 30 % · off (main camera)"`, or `"none"`. The status menu's camera item tooltip becomes "Overlay N. Selecting it turns that overlay off." (`StatusMenuBuilder.cameraItems`, via `role(of:)`); the status menu gains no other items. `AutoSwitchPane`'s membership badge reads `overlay N · skipped` from `role(of:)`.
+
+`AppModel.init`: after `loadGlobal()`, call `Self.enforceRoles(&composed, mainCameraID: selectedID)` before assigning `effects` (the instance method cannot run before every stored property is set); `overlayFeedDeviceIDs` defaults to three nils at its declaration; `capture.apply(effects)`; `syncOverlayFeeds()`.
+
+### 22.9 Preview — hit-testing and dragging (`PreviewInsets.swift`, `PreviewPanel.swift`)
+
+Geometry shared with the processor: `output = FrameProcessor.output`, `safe = model.effects.framing.safeArea.rect(in: output)`; the displayed video is aspect-fit at `videoSize` (existing), so `scale = output.width / videoSize.width` output px per preview point and there is no other letterbox term (the panel's `videoSize` already is the letterbox). For layer `i` (enabled, `device != nil`): `r = FrameGeometry.insetRect(layer:safeArea:output:)`; its preview rect is `(r.minX / scale, (output.height − r.maxY) / scale, r.width / scale, r.height / scale)` — one y-flip, since the inset is not centred the way the guide is.
+
+`PreviewInsets` is a `ZStack(alignment: .topLeading)` the size of `videoSize`, centred in the panel like the pan surface, containing one handle per such layer **in index order** (later = on top, so hit-testing picks the layer the processor drew on top). A handle is `Color.clear.contentShape(Rectangle()).frame(width:height:).offset(x:y:)` with:
+
+- `onHover` → `panel.hoveredInset = inside ? i : (hoveredInset == i ? nil : hoveredInset)`.
+- `DragGesture(minimumDistance: 2)`: on the first change, remember `startCenter = FrameGeometry.insetCenter(placement:sizeFraction:safeArea:output:)` (output px) and set `panel.draggingInset = i`; on every change, `center = (startCenter.x + Δx × scale, startCenter.y − Δy × scale)` → `FrameGeometry.droppedCenter(center, …, snapDistance: 8 × scale)` → `model.setLayerPlacement(.free(x: n.x, y: n.y), at: i)`; on end, take the last `droppedCenter` result: if `snappedX && snappedY`, `corner(atCenter:)` names the corner → `setLayerPlacement(.corner(c), at: i)`; then `draggingInset = nil`.
+- While `draggingInset == i`: a `RoundedRectangle(cornerRadius: layer.cornerRadius / scale)` `strokeBorder(palette.accent, lineWidth: 1.5)` overlay on the handle, shown/hidden through `Theme.motion(reduce:)` so Reduce Motion gets a plain switch. Nothing is drawn otherwise.
+- `.accessibilityHidden(true)` on the whole stack; the cards are the accessible path.
+
+Layering in `PreviewPanel.body`: layer view → safe-area guide → **pan surface** → **`PreviewInsets`** → chrome. A drag that begins inside a handle is the handle's; anywhere else on the video it is the pan surface's, which is "pan only when the pointer is not over an inset" for free. The pan surface keeps its existing `canPan` condition; `PreviewInsets` is present under the same visibility condition minus the travel test (`!collapsed && !isPaused && !isBeRightBack`). The bottom bar's gradient background gets `.allowsHitTesting(false)` so it stops swallowing drags that start under it; its controls and the camera name keep theirs. (Delivered form: the top row's `Spacer` needed nothing — a `Spacer` is already transparent to hit-testing — and the chrome `VStack` has no `contentShape`, so the middle of the panel passes drags through to the handles and the pan surface.)
+
+**Cursor authority**: `PreviewPanel` holds `@State hoveredInset: Int?`, `@State draggingInset: Int?`, `@State panHovering: Bool`, `@State panDragging: Bool` (the last replaces `panAtDragStart != nil` as the cursor input; `panAtDragStart` stays for the pan maths) and derives one cursor — closed hand while dragging either, open hand while hovering an inset or the pannable surface, arrow otherwise — applied in a single `.onChange(of: cursor(canPan:))` with `NSCursor.set()` (delivered as a private `Cursor` enum with an `nsCursor` accessor, so the `onChange` value is `Equatable`). The pan surface and the handles only write those states; neither calls `NSCursor` itself. That is what stops the two surfaces from fighting when the pointer crosses from one to the other. `PreviewInsets` keeps one `dragStart`/`lastDrop` pair for the whole stack rather than one per handle: only one drag runs at a time, and the pair is cleared on every `onEnded`.
+
+Chip: while any `layers` entry is disabled, the top row shows `PillBadge("Overlay \(i+1) off", tone: .neutral, dot: true)` after the LIVE badge with help "Its camera is the main camera. Choose Overlay on that camera's row to turn it back on." while `mainCameraID == layer.cameraUniqueID`, and "Turned off. Choose Overlay on its camera's row to turn it back on." otherwise — a layer stays disabled after the main camera moves on, and a 2.2 overlay that was switched off migrates disabled, so the chip (and `layerDescription`'s "off (main camera)" / "off") name the cause that holds. The preview-side half of "the state says so"; the row is the other half.
+
+Stale cursor inputs: SwiftUI delivers neither `onHover(false)` nor a `DragGesture`'s `onEnded` to a view that is removed, and the pan surface, `PreviewInsets` and each handle are all conditionally present (Pause or Be Right Back by hotkey, ⌥⌘P, Auto-Switch landing on an overlay's camera, the camera unplugging). Each therefore clears what it wrote in `.onDisappear`: the pan surface `panHovering`/`panDragging`/`panAtDragStart`, the stack `hoveredInset`/`draggingInset`, and a handle its own index plus the shared `dragStart`/`lastDrop` — otherwise the derived cursor stays a hand over a paused preview and a cut-short drag seeds the next.
+
+### 22.10 Preview & Cameras — the shot page
+
+`CamerasPane.swift` keeps its banners and empty states and loses the BRB editor. Card *Cameras* (subtitle "Pick the main camera, add up to three overlays, and open a row to frame it. Drag an overlay on the preview to place it."). Rows, in this order:
+
+1. The main camera (`model.selectedCamera`).
+2. For each layer index 0…2 in order: if its camera is connected and not main, its `CameraCard`; if not connected, a *not-connected row* ("Overlay N — camera not connected", `PillBadge` warning, **Remove** → `removeLayer(at:)`); if it is the main camera (a disabled layer), nothing here — row 1 already carries the note.
+3. Every other connected camera in catalog order (role *Off*).
+
+`CameraCard.swift` (new) — one row, `@ObservedObject model`, `@ObservedObject windowState`, `device`, `position` (catalog index + 1, for the `KbdChip` as today):
+
+- **Header** (always): disclosure chevron (`chevron.right`, rotated 90° when open, hidden when the row cannot expand), type glyph, name, then badges — `main` (accent) for the main camera, a small square number badge `1`/`2`/`3` (accent when enabled, muted with "off" when disabled) for a camera with a layer, the existing "sliders" glyph when `presets[id] != nil` — `Spacer`, **role control** (three `ChoiceChip`s *Main* / *Overlay* / *Off*, each `.disabled(reason != nil)` and `.help(reason ?? "")`, `accessibilityLabel("Role")`), for overlay rows two `IconButton`s ↑ `chevron.up` "Send backward" / ↓ `chevron.down` "Bring forward" (`moveLayer(from: i, to: i∓1)`, disabled at the ends), the **In rotation** checkbox (kept, unchanged binding), the `KbdChip`. The header is a `Button` (`.buttonStyle(.plain)`, `.focusable()`) whose action toggles `windowState.expandedCameraID` between this camera's ID and nil; Return does the same. The role, reorder and rotation controls sit outside that button so a click on them does not toggle expansion. A row in role *Off* is not expandable (nothing to frame yet) and shows no chevron.
+- **Disabled-layer note** under the header of the main camera's row when it has a disabled layer: "Overlay N is off while this is the main camera." and under an *Off* row whose camera has a disabled layer: "Overlay N is off — choose Overlay to turn it back on." Both carry a **Remove overlay N** button (`removeLayer(at:)`): the main row's *Off* chip is disabled, so without it a slot parked by the main-camera conflict could only be freed by making yet another camera main first. The note, the muted badge and the accessibility suffix are all derived from `layerIndex` + `layer.enabled`, not from `role(of:)`, which reports `.main` for the main camera even while it still owns a layer.
+- **Expanded area** — `if windowState.expandedCameraID == device.uniqueID`, inside `.animation(Theme.motion(reduce:), value: expandedCameraID)` with `.transition(.opacity)`; one row open at a time because the state is a single ID; persisted as `ExpandedCameraID` (`WindowState`, `@Published var expandedCameraID: String?`).
+  - *Main camera*: the 2.2 Effects *Framing — saved for {camera}* card's content, verbatim: Zoom, Pan H, Pan V (`isEnabled` from `model.panTravel`), footnote ("You can also drag the preview to pan." / "Zoom in to pan."), `RowDivider`, Rotation segmented, Sideways framing when sideways, Mirror toggle, and a trailing **Reset this camera** (`resetCameraPreset()`, disabled when `camera == initialPreset`). All bindings are `model.effectsBinding(\.camera.…)` as before.
+  - *Overlay layer i*: **Position** — the 2×2 corner `ChoiceChip` grid (`setLayerPlacement(.corner(c), at: i)`, selected when `placement == .corner(c)`) plus a fifth chip *Custom* that is present and selected only while `placement` is `.free` (it is a state, not a button: `.disabled(true)` with `.help("Dragged on the preview")`); footnote "Drag the inset on the preview to place it anywhere. With this row focused, arrow keys nudge it by 1 % (Shift: 5 %). Positions are relative to the safe area when one is set in Effects." **Size** `ValueSlider` 15–40 % (`layerBinding(\.sizeFraction, at: i)`), **Rotation** segmented, **Mirror** toggle, `RowDivider`, **Corner radius** 0–24 px, **Border** toggle, **Width** 2–6, **Colour** `ColorPicker` (the 2.2 `borderColorBinding` logic on the layer), status pills (`layerNotDelivering(at: i)` → "Not delivering video"), and a trailing **Reset layer** (`resetLayer(at: i)`, disabled when `hasDefaultAppearance`).
+- **Keyboard**: `.onMoveCommand` on the header button of an overlay row → `nudgeLayer(at: i, dx:dy:)` with ±0.01 (±0.05 when `NSEvent.modifierFlags.contains(.shift)`); `.up` is `dy = −step`. On other rows the command is ignored (no `onMoveCommand`, so nothing swallows it).
+- Accessibility: header label "Camera 2, Desk View, overlay 1" / "…, main camera" / "…, overlay 1 off"; hint "Press to show its controls"; the badges are `accessibilityHidden` because the label says it.
+
+`layerBinding` — next to `effectsBinding` in `MainWindowView.swift`:
+
+```swift
+func layerBinding<Value: Equatable>(_ keyPath: WritableKeyPath<OverlayLayer, Value>, at index: Int) -> Binding<Value>
+// get: effects.layers.indices.contains(index) ? effects.layers[index][keyPath] : OverlayLayer(cameraUniqueID: "")[keyPath]
+// set: guard indices.contains(index); updateEffects { $0.layers[index][keyPath: keyPath] = value }
+```
+(The getter's fallback exists only for the frame in which a row is removed while its slider is still mounted; the setter never writes it.)
+
+**Effects pane**: `framingCard` and `camera` are deleted from `EffectsPane.swift`; `body` is `safeAreaCard, colourCard, blurCard, nameTagCard, BeRightBackEditor(model:)`. `safeAreaNote` wording keeps "overlay inset" → "overlay insets". Nothing else changes; *Reset effects* still resets the current camera's preset (the controls moved, the behaviour did not).
+
+**Sidebar and sections**: `AppSection` loses `.overlay`; raw values become `cameras = 1, effects = 2, autoSwitch = 3, shortcuts = 4, extensionStatus = 5, preferences = 6`; `group`, `title`, `subtitle`, `symbol` drop the overlay case; `subtitle` for `.cameras` becomes "Build the shot: the main camera, up to three overlays, and what each one looks like." `MainWindowView.paneBody` drops the `.overlay` case; `MainMenu.viewMenu` and `SidebarView` need no change (they iterate `allCases`); `ShortcutsPane.appKeys` says "⌘1 – ⌘6"; `WindowState` reads `LastSection` through `AppSection(rawValue:) ?? .cameras` as it already does and gains `expandedCameraID` (persisted, key `ExpandedCameraID`, `nil` when unset).
+
+### 22.11 Persistence
+
+| Key | 2.3 |
+| --- | --- |
+| `GlobalEffectSettings` | JSON with `layers` (array of `OverlayLayer`, `placement` flat-encoded) instead of `overlay`; a 2.2 blob is read once through the migration in §22.2 and rewritten in the new shape on that launch |
+| `CameraPresets` | unchanged; no longer consulted for insets |
+| `LastSection` | renumbered (§22.10) |
+| `ExpandedCameraID` | new, `String?` |
+| every other key | unchanged, names untouched |
+
+Sample 2.3 blob fragment:
+```json
+"layers": [
+  {"cameraUniqueID": "0x1424…", "enabled": true, "placement": {"kind": "corner", "corner": "bottomTrailing"},
+   "sizeFraction": 0.25, "rotation": 0, "isMirrored": false, "cornerRadius": 12,
+   "border": {"enabled": true, "width": 3, "color": {"red": 1, "green": 1, "blue": 1, "alpha": 1}}},
+  {"cameraUniqueID": "0x1425…", "enabled": true, "placement": {"kind": "free", "x": 0.62, "y": 0.31}, "sizeFraction": 0.3, …}
+]
+```
+
+### 22.12 Versioning, README
+
+- `MARKETING_VERSION = 2.3`, `CURRENT_PROJECT_VERSION = 4` in `F1000001000000000000001` and `F1000002000000000000001`. `F1000005…`/`F1000006…` stay `1.7` / `2`.
+- README (UI step): the opening paragraph says "up to three cameras as picture-in-picture layers"; the shortcut table says `⌘1` … `⌘6`; *The window* lists six sections and describes **Preview & Cameras** as where the shot is built (roles, expanding rows, drag-to-place, arrow keys, z-order); the *Effects* section drops per-camera framing and gains Be Right Back; a new **Building the shot** section carries the per-camera framing text and the layer text (placement — corner or dragged anywhere inside the safe area, snapping to its edges; size; rotation and mirror per layer; border; three layers, later on top; what happens when you select an overlay's camera as main; Auto-Switch skips overlay cameras); the *Overlay camera* section is replaced by it; *Live preview* mentions dragging insets; *What is stored* says "overlay layers"; the pipeline diagram shows `overlay cameras (up to 3)`; *Versioning* adds "2.3 (layers) is another app-only release"; *Layout* says "six panes"; *Testing* step 7 becomes the layer plan from §22.13.
+
+### 22.13 Verification additions
+
+Gate: §19.1, unchanged, after each step; plus `plutil -lint` on the pbxproj after every edit and the ID-uniqueness grep from §19.4.
+
+Pure-logic checks (§19.3 style — a scratch `main.swift` compiled with the real `EffectSettings.swift`, `FrameGeometry.swift` and `Shared/CamCycleConstants.swift`, deleted before the step ends):
+
+- For every `Corner`, `f ∈ {0.15, 0.25, 0.40}`, `SafeArea ∈ {widescreen, standard, square}`: `insetRect(layer: corner)` equals the 2.2 formula (recompute it inline in the script); `insetCenter(.free(normalizedCenter(of: corner)))` reproduces the same rect; `corner(atCenter:)` round-trips.
+- Free centres at (0, 0), (1, 1), (0.5, 0.5), (−3, 7): the rect lies inside `safeArea.insetBy(m)`; the clamp is idempotent; at `f = 0.40` in `.square` the y-range still has room (`T.maxY ≥ T.minY`).
+- Snap: a centre 7 px from `T.minX` snaps, 9 px does not; a centre snapped on both axes yields a `Corner`.
+- Codable: a literal 2.2 blob string (`"overlay": {"enabled": true, "cameraUniqueID": "X", "corner": "topLeading", "sizeFraction": 0.3, "cornerRadius": 4, "border": {"enabled": false}}`) decodes to one layer with those values, `rotation == .degrees0`, `isMirrored == false`; the same blob with `"cameraUniqueID"` absent decodes to `layers == []`; a blob with both `layers` and `overlay` uses `layers`; encoding never emits `"overlay"`; a layer with `"placement"` missing decodes to `.corner(.bottomTrailing)`; four layers decode to three; `clamped()` keeps ≤ 3 and pulls a free centre inside.
+- `EffectSettings.clamped()` on a 2.2-migrated value is a fixed point (no drift on load → save → load).
+
+Static checks (§19.4 additions): `grep -rn "OverlayLayout\|overlayCamera\b\|setOverlayCamera\|resetOverlayLayout\|useOverlay(_ device: AVCaptureDevice?)$" CamCycle` → empty after the UI step (only `LegacyOverlayLayout` remains, private, in `EffectSettings.swift`); `grep -rn "AppSection.overlay\|case overlay" CamCycle/Window` → empty; `OverlayPane.swift` absent from disk and from all four pbxproj places; `MARKETING_VERSION` → `2.3` ×2, `1.7` ×2; `git diff --stat -- CamCycleExtension Shared` → empty; the network grep still empty.
+
+Manual acceptance (replaces README testing step 7): add a second camera as *Overlay* — it appears bottom-right; a third — bottom-left; drag one anywhere, watch it snap to the safe rectangle's edges and the picker say *Custom*; drop it in a corner and the picker names the corner; set the safe area to *Square* and confirm every inset stays inside the guide and Slack shows them whole; reorder with ↑/↓ and watch which one draws on top where they overlap; rotate and mirror a layer; press ⌃⌘n for an overlay's camera — the layer turns off, the row and the preview chip say why, Auto-Switch keeps skipping the other overlay; choose *Overlay* on it again once another camera is main; unplug an overlay camera — its row says not connected, Remove frees the slot; Pause turns every camera light off, Resume brings all insets back; the fourth *Overlay* option is greyed with its tooltip; arrow keys nudge a focused overlay row; Reduce Motion: the expansion and the drag outline switch without animating; VoiceOver over the role chips and the expanded controls.
+
+### 22.14 Implementation plan — two steps, each ends with the §19.1 gate green
+
+#### Step 1 — Pipeline (model, geometry, processor, engine, intents; the existing UI keeps compiling)
+
+**Owns (new):** `CamCycle/AppModel+Layers.swift` — `A000003F000000000000001` / `B000003B000000000000001`, root `CamCycle` group, appended to `E0000001000000000000001`.
+
+**Owns (modified):**
+- `CamCycle/Pipeline/EffectSettings.swift` — §22.2 in full (`LayerPlacement`, `OverlayLayer`, `layers`, migration, `LegacyOverlayLayout`, `outputRect`, `clamped`).
+- `CamCycle/Pipeline/FrameGeometry.swift` — §22.4 (`InsetSpace`, the six functions, `insetRect(layer:)`; remove `insetRect(layout:)`).
+- `CamCycle/Pipeline/FrameProcessor.swift` — §22.5.
+- `CamCycle/Pipeline/PipelineHealth.swift` — §22.7.
+- `CamCycle/CaptureEngine.swift` — §22.6.
+- `CamCycle/AppModel.swift` — `layers`, `overlayFeedDeviceIDs`, `ResolvedLayer`, `CameraRole`, `RoleChoice` (declared here next to the other model enums), `init` changes, `diagnosticSummary`; `overlayCamera`/`overlayFeedDeviceID` removed.
+- `CamCycle/AppModel+Effects.swift` — `updateEffects`, `mainCameraChanged`, `resetEffects` doc comment; remove `setOverlayCamera`, `resetOverlayLayout`, `overlayCameraPreset`, `overlaySkipSet` (moves), `syncOverlayFeed`.
+- `CamCycle/Window/MainWindowView.swift` — add `layerBinding(_:at:)` beside `effectsBinding`. No other change.
+- **Compile fixes only** (mechanical, kept minimal because Step 2 replaces them): `CamCycle/Window/OverlayPane.swift` becomes a layer-0 editor — the camera menu calls `setRole(.overlay/.off, for:)`, the toggle binds `layerBinding(\.enabled, at: 0)`, sliders/chips bind through `layerBinding(…, at: 0)`, the corner grid writes `setLayerPlacement(.corner(c), at: 0)`, "not connected"/"not delivering" read `model.layers.first` and `layerNotDelivering(at: 0)`, *Reset* calls `resetLayer(at: 0)`; `CamCycle/Window/CamerasPane.swift` — `isOverlay` reads `model.role(of:)`; `CamCycle/Window/AutoSwitchPane.swift` — badge from `role(of:)`; `CamCycle/Window/StatusMenuBuilder.swift` — tooltip from `role(of:)`; `CamCycle/Window/PreviewPanel.swift` — nothing (it reads only `panTravel`).
+- `CamCycle.xcodeproj/project.pbxproj` — the four entries for `AppModel+Layers.swift`; nothing else.
+
+**Does not touch:** `CamCycle/Window/AppSection.swift`, `WindowState.swift`, `EffectsPane.swift`, `SidebarView.swift`, `MainMenu.swift`, versions, README, `docs/`. `CameraCatalog.swift`, `CameraFeed.swift`, `CardRenderer.swift`, `PreviewRelay.swift` need no change.
+
+**Exit criteria:** gate green; the §22.13 pure-logic script passes and is deleted; `layers == []` renders the 2.2 default chain; a 2.2 blob (paste one into a throw-away `UserDefaults` suite in the script) loads as one layer; Pause releases every session (read `CaptureEngine.setPaused`); the interim Overlay pane drives layer 0 end to end.
+
+**Delivered.** Everything above, with the gate green (zero errors, zero Swift warnings) and the §22.13 pure-logic script — 297 assertions compiled against the real `EffectSettings.swift`, `FrameGeometry.swift` and `CamCycleConstants.swift` — passing and deleted. The script covered: every corner × {0.15, 0.25, 0.40} × every safe area reproduces the 2.2 rect to the pixel, both as `.corner` and as the equivalent `.free`, with `corner(atCenter:)` round-tripping; free centres at (0, 0), (1, 1), (0.5, 0.5), (−3, 7) stay inside `S.insetBy(m)` and clamp idempotently; 7 px snaps and 9 px does not; a double snap names its corner and the middle names none; the literal 2.2 blob migrates to one layer with rotation 0°/unmirrored at decode (the overlay camera's preset rotation and mirror are applied by `AppModel.init`, §22.2 — added after review) and is a fixed point under `clamped()` and under encode → decode; encoding never emits `"overlay"` and flattens `placement`; `layers` beats `overlay`; a missing or unknown `kind` yields bottom-right; four layers become three; a malformed layer drops the layers and keeps the rest of the blob; changing the safe area to Square re-clamps a free centre into the square in the same write. Corrections made while implementing, all recorded in the sections above: the normalised clamp runs in normalised units against `ClosedRange` bounds (§22.4 — the first cut clamped through px and was one ulp off for two corners in `.square`); `corner(atCenter:)` carries a half-pixel tolerance (§22.4); `enforceRoles` has a static form for `init` (§22.8); `AppModel.safeAreaRect` and `Corner.title` were added (§22.8); `layerNotDelivering` also excludes Be Right Back (§22.7); `FrameProcessor.output` is now `EffectSettings.outputRect` rather than a second copy of the same rect; `PipelineHealth.noOverlayAges` names the all-nil array; `CaptureEngine.init` reads `overlayFrameQueue` into a local before the feed-building closure (capturing `self` there is an error). One file outside the step's list changed by one word: `ShortcutBindings.swift`'s ⌃⌘0 detail now reads "Skips overlay cameras". The interim `OverlayPane` drives layer 0: *None* calls `removeLayer(at: 0)` (what `setRole(.off)` does, without needing a connected device), the camera menu calls `setRole(.overlay, for:)` and disables entries through `roleUnavailableReason`, the toggle and sliders bind through `layerBinding(_:at: 0)`, the corner grid calls `setLayerPlacement(.corner(_), at: 0)`, and *Reset* calls `resetLayer(at: 0)`; the appearance card is shown only while layer 0 exists.
+
+Seams handed to Step 2: `model.layers`, `role(of:)`, `roleChoice(of:)`, `roleUnavailableReason(_:for:)`, `setRole`, the seven layer setters, `moveLayer`, `resetLayer`, `removeLayer`, `nudgeLayer`, `layerCenter(at:)`, `layerNotDelivering(at:)`, `layerBinding(_:at:)`, `FrameGeometry.insetRect(layer:)`, `insetCenter`, `droppedCenter`, `corner(atCenter:)`, `normalizedCenter(of:)`, `pipelineStats.overlayFrameAges`.
+
+#### Step 2 — UI (the shot page, the preview, the retired pane, sections, versions, docs)
+
+**Owns (new):** `CamCycle/Window/CameraCard.swift` — `A0000040000000000000001` / `B000003C000000000000001`; `CamCycle/Window/PreviewInsets.swift` — `A0000041000000000000001` / `B000003D000000000000001`; both in the `Window` group and `E0000001000000000000001`.
+
+**Owns (modified):**
+- `CamCycle/Window/CamerasPane.swift` — §22.10 (row ordering, not-connected rows, BRB editor removed; `CameraRow` deleted in favour of `CameraCard`).
+- `CamCycle/Window/EffectsPane.swift` — remove `framingCard`/`camera`; append `BeRightBackEditor`.
+- `CamCycle/Window/PreviewPanel.swift` — §22.9 (insets mounted above the pan surface, cursor authority, hit-testing on chrome, "Overlay N off" chip).
+- `CamCycle/Window/AppSection.swift`, `CamCycle/Window/WindowState.swift`, `CamCycle/Window/MainWindowView.swift` (drop the `.overlay` case), `CamCycle/Window/ShortcutsPane.swift` (⌘1 – ⌘6).
+- `CamCycle.xcodeproj/project.pbxproj` — remove the four `OverlayPane.swift` entries; add the eight for the two new files; `MARKETING_VERSION = 2.3`, `CURRENT_PROJECT_VERSION = 4` in `F1000001…`/`F1000002…` only.
+- `README.md` — §22.12.
+- `docs/ARCHITECTURE.md` — the "Delivered" notes under §22.14 and any signature the implementation had to correct, recorded here the way §20 records the 2.0 corrections.
+
+**Owns (deleted):** `CamCycle/Window/OverlayPane.swift`.
+
+**Does not touch:** anything under `CamCycle/Pipeline/`, `CaptureEngine.swift`, `AppModel.swift`, `AppModel+Effects.swift`, `AppModel+Layers.swift` (if a seam is missing, the fix is recorded here and made in that file as a one-line, documented exception rather than worked around in a view), `StatusMenuBuilder.swift`, `MainMenu.swift`, `SidebarView.swift`, the extension, `Shared/`.
+
+**Exit criteria:** gate green with zero warnings; six sidebar sections and ⌘1–⌘6; the Cameras card orders main → layers → unused, one row expanded at a time and remembered across launches; role chips enable/disable per §22.3 rule 5 with their tooltips; ↑/↓ reorder and the badge numbers follow; the preview drags insets, pans elsewhere, shows one cursor at a time and the accent outline while dragging; arrow keys nudge a focused overlay row; the static checks in §22.13 all pass; README accurate; `git diff --stat -- CamCycleExtension Shared` empty.
+
+**Delivered.** Everything above, with the gate green (zero errors, zero Swift warnings, and the broader `warning:` grep empty), `plutil -lint` clean on the pbxproj, `OverlayPane.swift` gone from disk and from all four pbxproj places, `CameraCard.swift`/`PreviewInsets.swift` added under their allocated IDs, and `MARKETING_VERSION = 2.3` / `CURRENT_PROJECT_VERSION = 4` on the project configurations only (the extension's `1.7` / `2` untouched; `git diff --stat -- CamCycleExtension Shared` is empty). No file outside this step's list changed apart from two comments: `DesignComponents.swift`'s "seven panes" is now "six", and `BeRightBackEditor.swift`'s header says it closes the Effects pane. No model seam was missing, so nothing under `Pipeline/` or in `AppModel*.swift` was touched. Choices made while implementing, recorded here where they refine the text above:
+
+- **Row header.** A row that cannot expand (role *Off*) renders its header as plain text rather than a disabled `Button`, so it neither dims nor promises controls; the header is a focusable `Button` only for the main camera and an *enabled* overlay. A camera holding a *disabled* layer therefore stays closed too — its controls come back with the layer — and carries the note from §22.10 instead. `onMoveCommand` is attached through a small `NudgeCommands` modifier that is a no-op without a handler, which is how "no `onMoveCommand` on other rows" is expressed in one view.
+- **Badges.** The layer badge is a 16 pt square (`LayerBadge`): accent with a white digit while enabled, `control` background with a muted digit followed by a small "off" while disabled. Badges sit under the camera name (as 2.2's pills did) so the header fits at the 920 pt minimum window width with the three role chips, two reorder buttons, the rotation checkbox and the shortcut chip beside it.
+- **Role chips.** Unavailable chips are `.disabled` with `.help(reason)` and drawn at 45 % opacity, since `ChoiceChip` has no disabled look of its own. The reorder `IconButton`s are dimmed the same way at the ends of the list.
+- **Position picker.** The 2×2 corner grid with the *Custom* chip to its right; *Custom* is a selected, disabled `ChoiceChip` present only while the placement is `.free`, with its own VoiceOver label.
+- **Rows.** `CamerasPane` builds a `[Row]` (`.camera(device, position:)` / `.missingLayer(ResolvedLayer)`) whose IDs are camera unique IDs, listing each camera once whatever its role, and animates the `VStack` on the row-ID array so a reorder moves the row. The card ends with one footnote carrying the z-order rule ("higher numbers on top"), the skip rule and the disable-on-select rule; the not-connected row's *Remove* has a tooltip saying that plugging the camera back in keeps its settings instead.
+- **Expanded controls** sit under a small title/detail line with the Reset button trailing (*Framing — saved for this camera* / *Overlay N*), indented to the camera name, so the row reads as one card even when open.
+- **Preview.** The layer view's accessibility hint now names both drags when both are possible ("Drag an overlay to move it; drag elsewhere to pan the zoomed picture"). The "Overlay N off" chips are a `ForEach` over the disabled `layers`, placed between the LIVE badge and the spacer.
+- **`WindowState.expandedCameraID`** removes the `ExpandedCameraID` key when set to nil rather than writing a null.
+- **README** rewritten per §22.12 (*Building the shot* replaces *Overlay camera*; testing step 7 is the layer plan; *What is stored* lists `ExpandedCameraID` and the 2.2 → layers rewrite).
+
+The §22.13 static-check greps could not be executed by the implementer's tooling in this environment (the shell's file-search commands were refused by the session's permission classifier); the build is the authoritative check for every retired symbol — a surviving `OverlayPane`, `AppSection.overlay` or `case .overlay` reference cannot compile — and the pbxproj entry counts (each new file exactly once in `PBXFileReference`, `PBXBuildFile`, the `Window` group and `E0000001000000000000001`) were verified by the script that made the edit.

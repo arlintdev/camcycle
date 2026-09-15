@@ -1,32 +1,118 @@
 import AVFoundation
 import SwiftUI
 
-/// Preview & Cameras: what needs doing first, the camera list, and the Be
-/// Right Back card.
+/// Preview & Cameras: what needs doing first, then the shot — the main
+/// camera, the overlay layers in the order they draw, and the cameras doing
+/// nothing yet. Each row opens to that camera's own controls, so a shot is
+/// built on one page.
 struct CamerasPane: View {
 
     @ObservedObject var model: AppModel
     @ObservedObject var windowState: WindowState
 
     @Environment(\.palette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         banners
         Card(
             "Cameras",
-            subtitle: "Click a camera to feed it to CamCycle. Cameras out of the rotation are skipped by Auto-Switch."
+            subtitle: "Pick the main camera, add up to three overlays, and open a row to frame it. Drag an overlay on the preview to place it."
         ) {
             if model.cameras.isEmpty {
                 emptyState
             } else {
+                let rows = self.rows
                 VStack(spacing: 2) {
-                    ForEach(Array(model.cameras.enumerated()), id: \.element.uniqueID) { offset, device in
-                        CameraRow(model: model, device: device, position: offset + 1)
+                    ForEach(rows) { row in
+                        switch row {
+                        case .camera(let device, let position):
+                            CameraCard(model: model, windowState: windowState, device: device, position: position)
+                        case .missingLayer(let resolved):
+                            missingLayerRow(resolved)
+                        }
                     }
                 }
+                .animation(Theme.motion(reduce: reduceMotion), value: rows.map(\.id))
+                Footnote(
+                    "Overlays draw in badge order — higher numbers on top. Auto-Switch and the cycle shortcut skip overlay cameras; selecting an overlay's camera as main turns that overlay off until you choose Overlay for it again.")
             }
         }
-        BeRightBackEditor(model: model)
+    }
+
+    // MARK: Rows
+
+    /// The shot in reading order: the main camera, then each layer slot in
+    /// z-order — its camera, or a placeholder when that camera is unplugged —
+    /// then every camera without a role. A camera appears once whatever its
+    /// role, so the row IDs (camera unique IDs) stay unique and a reorder
+    /// animates the row that moved.
+    private enum Row: Identifiable {
+        case camera(AVCaptureDevice, position: Int)
+        case missingLayer(ResolvedLayer)
+
+        var id: String {
+            switch self {
+            case .camera(let device, _): return device.uniqueID
+            case .missingLayer(let resolved): return resolved.id
+            }
+        }
+    }
+
+    private var rows: [Row] {
+        var rows: [Row] = []
+        var listed: Set<String> = []
+        func add(_ device: AVCaptureDevice) {
+            guard listed.insert(device.uniqueID).inserted else { return }
+            rows.append(.camera(device, position: position(of: device)))
+        }
+        if let main = model.selectedCamera {
+            add(main)
+        }
+        for resolved in model.layers {
+            if let device = resolved.device {
+                // The main camera's own (disabled) layer is explained on the
+                // main row; nothing is listed twice.
+                add(device)
+            } else {
+                rows.append(.missingLayer(resolved))
+            }
+        }
+        model.cameras.forEach(add)
+        return rows
+    }
+
+    /// 1-based catalog position, matching `⌃⌘1` … `⌃⌘9`; 0 for a camera the
+    /// catalog no longer lists, which then shows no shortcut.
+    private func position(of device: AVCaptureDevice) -> Int {
+        (model.cameras.firstIndex { $0.uniqueID == device.uniqueID } ?? -1) + 1
+    }
+
+    /// A layer whose camera is unplugged keeps its slot and settings and
+    /// re-attaches when the camera returns; this row is where the slot can be
+    /// freed in the meantime.
+    private func missingLayerRow(_ resolved: ResolvedLayer) -> some View {
+        HStack(spacing: Theme.Spacing.m) {
+            Image(systemName: "video.slash")
+                .font(.system(size: 14))
+                .foregroundStyle(palette.textMuted)
+                .frame(width: 20)
+                .padding(.leading, 16 + Theme.Spacing.m)
+            Text("Overlay \(resolved.index + 1) — camera not connected")
+                .font(Theme.Typography.body)
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+            PillBadge(text: "Not connected", tone: .warning, dot: true)
+            Spacer(minLength: Theme.Spacing.m)
+            Button("Remove") { model.removeLayer(at: resolved.index) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Free this overlay slot. Plug the camera back in instead to keep its settings.")
+        }
+        .padding(.horizontal, Theme.Spacing.m)
+        .padding(.vertical, Theme.Spacing.s)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Overlay \(resolved.index + 1), camera not connected")
     }
 
     // MARK: Banners
@@ -80,126 +166,5 @@ struct CamerasPane: View {
                     ? "Plug in a camera, or bring an iPhone nearby with Continuity Camera turned on."
                     : "Allow camera access to see your cameras here.")
         }
-    }
-}
-
-/// One camera: selection, type, tags, rotation membership and shortcut.
-private struct CameraRow: View {
-    @Environment(\.palette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @ObservedObject var model: AppModel
-    let device: AVCaptureDevice
-    let position: Int
-
-    @State private var hovering = false
-
-    private var isSelected: Bool { model.isSelected(device) }
-    private var isOverlay: Bool {
-        model.effects.overlay.enabled && model.effects.overlay.cameraUniqueID == device.uniqueID
-    }
-    private var hasCustomFraming: Bool { model.presets[device.uniqueID] != nil }
-
-    var body: some View {
-        HStack(spacing: Theme.Spacing.m) {
-            Button {
-                model.selectCamera(device)
-            } label: {
-                HStack(spacing: Theme.Spacing.m) {
-                    selectionDot
-                    Image(systemName: typeSymbol)
-                        .font(.system(size: 14))
-                        .foregroundStyle(palette.textMuted)
-                        .frame(width: 20)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(device.displayName)
-                            .font(Theme.Typography.body.weight(isSelected ? .semibold : .regular))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
-                        HStack(spacing: Theme.Spacing.xs) {
-                            if isSelected { PillBadge(text: "main", tone: .accent) }
-                            if isOverlay { PillBadge(text: "overlay", tone: .neutral) }
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(accessibilityLabel)
-            .accessibilityHint(isSelected ? "" : "Select this camera")
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-
-            if hasCustomFraming {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.textMuted)
-                    .help("Custom zoom, rotation or mirror")
-                    .accessibilityLabel("Has custom framing")
-            }
-
-            Toggle("In rotation", isOn: rotationBinding)
-                .toggleStyle(.checkbox)
-                .font(Theme.Typography.secondary)
-                .foregroundStyle(palette.textSecondary)
-
-            Group {
-                if let shortcut = model.shortcutLabel(forCameraAt: position) {
-                    KbdChip(shortcut)
-                } else {
-                    Color.clear.frame(width: 1, height: 1)
-                }
-            }
-            .frame(width: 48, alignment: .trailing)
-        }
-        .padding(.horizontal, Theme.Spacing.m)
-        .padding(.vertical, Theme.Spacing.s)
-        .background(
-            rowBackground,
-            in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
-        .onHover { hovering = $0 }
-        .animation(Theme.motion(reduce: reduceMotion), value: hovering)
-    }
-
-    private var rowBackground: Color {
-        if isSelected { return palette.selected.opacity(0.7) }
-        return hovering ? palette.hover : .clear
-    }
-
-    private var selectionDot: some View {
-        ZStack {
-            Circle()
-                .strokeBorder(isSelected ? palette.accent : palette.textMuted, lineWidth: 1.5)
-                .frame(width: 14, height: 14)
-            if isSelected {
-                Circle()
-                    .fill(palette.accent)
-                    .frame(width: 8, height: 8)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private var typeSymbol: String {
-        switch device.deviceType {
-        case .builtInWideAngleCamera: return "laptopcomputer"
-        case .continuityCamera: return "iphone"
-        case .deskViewCamera: return "iphone.landscape"
-        case .external: return "web.camera"
-        default: return "video"
-        }
-    }
-
-    private var accessibilityLabel: String {
-        var parts = ["Camera \(position), \(device.displayName)"]
-        if isSelected { parts.append("main camera") }
-        if isOverlay { parts.append("overlay camera") }
-        return parts.joined(separator: ", ")
-    }
-
-    private var rotationBinding: Binding<Bool> {
-        Binding(
-            get: { model.isInRotation(device) },
-            set: { model.setRotation($0, for: device) })
     }
 }

@@ -5,20 +5,23 @@ import os.log
 
 private let log = Logger(subsystem: CamCycleConstants.appBundleIdentifier, category: "effects")
 
-/// Effects, per-camera presets, the overlay camera, Be Right Back and the
-/// preview — every intent that ends in `capture.apply`.
+/// Effects, per-camera presets, Be Right Back and the preview — every intent
+/// that ends in `capture.apply`. The layer intents in `AppModel+Layers.swift`
+/// take the same write path.
 extension AppModel {
 
     // MARK: The one write path
 
-    /// Applies `change` to a copy, clamps it, and if anything differs publishes
-    /// it, persists it and hands it to the pipeline. Camera framing goes to
-    /// the selected camera's preset; everything else to the global blob.
+    /// Applies `change` to a copy, clamps it, enforces the role rules, and if
+    /// anything differs publishes it, persists it and hands it to the
+    /// pipeline. Camera framing goes to the selected camera's preset;
+    /// everything else to the global blob.
     func updateEffects(_ change: (inout EffectSettings) -> Void) {
         let previous = effects
         var next = previous
         change(&next)
         next = next.clamped()
+        enforceRoles(&next)
 
         // Touching the blur controls is the user's say on quality; the
         // degradation policy starts over from what they chose.
@@ -43,11 +46,9 @@ extension AppModel {
         }
         effectsStore.saveGlobal(next)
 
-        capture.apply(next, overlayCameraPreset: overlayCameraPreset)
-        if next.overlay.enabled != previous.overlay.enabled
-            || next.overlay.cameraUniqueID != previous.overlay.cameraUniqueID
-        {
-            syncOverlayFeed()
+        capture.apply(next)
+        if next.layers != previous.layers {
+            syncOverlayFeeds()
         }
         if next.blur.enabled != previous.blur.enabled {
             updateStatsSampling()
@@ -66,8 +67,8 @@ extension AppModel {
 
     // MARK: Reset
 
-    /// Colour, blur, the name tag and the current camera's framing. The
-    /// overlay layout and the Be Right Back card are configuration rather than
+    /// Colour, blur, the name tag and the current camera's framing. Overlay
+    /// layers and the Be Right Back card are configuration rather than
     /// effects and have their own resets.
     func resetEffects() {
         updateEffects { settings in
@@ -90,22 +91,10 @@ extension AppModel {
     }
 
     /// The safe area describes the apps on the other end, not an effect, so
-    /// like the overlay layout it has its own reset rather than riding on
+    /// like an overlay layer it has its own reset rather than riding on
     /// *Reset effects*.
     func resetFraming() {
         updateEffects { $0.framing = Framing() }
-    }
-
-    // MARK: Overlay camera
-
-    /// The main camera is never offered, and never accepted.
-    func setOverlayCamera(_ device: AVCaptureDevice?) {
-        guard device?.uniqueID != selectedCamera?.uniqueID else { return }
-        updateEffects { $0.overlay.cameraUniqueID = device?.uniqueID }
-    }
-
-    func resetOverlayLayout() {
-        updateEffects { $0.overlay = OverlayLayout() }
     }
 
     // MARK: Be Right Back
@@ -208,10 +197,6 @@ extension AppModel {
         device.flatMap { presets[$0.uniqueID] } ?? initialPreset
     }
 
-    var overlayCameraPreset: CameraPreset {
-        effects.overlay.cameraUniqueID.flatMap { presets[$0] } ?? initialPreset
-    }
-
     /// The selected camera's native frame size. Together with the preset it
     /// decides how much pan travel a zoom level gives; travel depends only on
     /// the aspect ratio, so the resolution the session eventually settles on
@@ -232,54 +217,36 @@ extension AppModel {
             sourceExtent: selectedCameraExtent, preset: effects.camera, output: frame.rect, fitsWhole: frame.fitsWhole)
     }
 
-    /// Cameras that cycling and the rotation must not land on.
-    var overlaySkipSet: Set<String> {
-        guard effects.overlay.enabled, let id = effects.overlay.cameraUniqueID else { return [] }
-        return [id]
-    }
-
     /// The selected camera changed. Its preset is composed before the feed
-    /// switches so the first frame is already framed; selecting the overlay
-    /// camera swaps the two rather than showing one camera twice.
+    /// switches so the first frame is already framed; if the camera was an
+    /// overlay, that layer is disabled — kept in place with its settings —
+    /// rather than swapped or reassigned, so a shot arranged by hand never
+    /// moves by itself.
     func mainCameraChanged(to device: AVCaptureDevice?) {
-        let previousID = mainCameraID
         mainCameraID = device?.uniqueID
 
-        var next = effects
-        let swapping = device != nil && effects.overlay.cameraUniqueID == device?.uniqueID
-        if swapping {
-            next.overlay.cameraUniqueID = previousID
-        }
+        let previous = effects
+        var next = previous
         next.camera = preset(for: device)
+        enforceRoles(&next)
 
-        if next != effects {
+        if next != previous {
             effects = next
             isMirrored = next.camera.isMirrored
         }
-        if swapping {
+        // The preset itself is not persisted here: it is already in
+        // `presets`, and a camera without one must keep the legacy seed.
+        if next.layers != previous.layers {
             effectsStore.saveGlobal(next)
         }
-        capture.apply(next, overlayCameraPreset: overlayCameraPreset)
-        // The main feed lets go of its old device before the overlay feed,
-        // when swapping, is asked to open it.
+        capture.apply(next)
+        // The displaced slot is told to let go before the main feed is asked
+        // to open the device. The two run on different session queues, so
+        // this is an order of requests, not of completion; macOS lets two
+        // sessions share a camera, and the slot's last frames are dropped by
+        // the processor because they no longer name the layer's camera.
+        syncOverlayFeeds()
         capture.use(device)
-        syncOverlayFeed()
-    }
-
-    /// Resolves the overlay camera and gives the overlay feed what it should
-    /// be running — a device only while the overlay is on and that camera is
-    /// connected, nil otherwise so the camera is released.
-    func syncOverlayFeed() {
-        let resolved = effects.overlay.cameraUniqueID.flatMap { id in
-            cameras.first { $0.uniqueID == id }
-        }
-        if resolved?.uniqueID != overlayCamera?.uniqueID {
-            overlayCamera = resolved
-        }
-        let desired = effects.overlay.enabled ? resolved : nil
-        guard desired?.uniqueID != overlayFeedDeviceID else { return }
-        overlayFeedDeviceID = desired?.uniqueID
-        capture.useOverlay(desired)
     }
 
     // MARK: Pipeline statistics and degradation

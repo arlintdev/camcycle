@@ -4,8 +4,9 @@ import UniformTypeIdentifiers
 
 /// The Be Right Back card: on/off, solid colour or image, title and subtitle.
 ///
-/// Lives on the Cameras pane because it is a sharing state rather than an
-/// effect — the thing to reach for when the doorbell rings.
+/// Closes the Effects pane: it is a sharing state rather than a part of the
+/// shot, and Preview & Cameras holds only the shot. The toggle, the shortcut
+/// and the footer and preview buttons all reach it from anywhere.
 struct BeRightBackEditor: View {
 
     @ObservedObject var model: AppModel

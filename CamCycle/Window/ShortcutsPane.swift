@@ -18,7 +18,7 @@ struct ShortcutsPane: View {
 
     private static let appKeys: [AppKey] = [
         AppKey(id: "prefs", title: "Preferences", detail: "", keys: "⌘,"),
-        AppKey(id: "sections", title: "Sections", detail: "Preview & Cameras through Preferences, in sidebar order", keys: "⌘1 – ⌘7"),
+        AppKey(id: "sections", title: "Sections", detail: "Preview & Cameras through Preferences, in sidebar order", keys: "⌘1 – ⌘6"),
         AppKey(id: "preview", title: "Toggle preview", detail: "", keys: "⌥⌘P"),
         AppKey(id: "close", title: "Close window", detail: "CamCycle keeps running in the Dock and menu bar", keys: "⌘W"),
         AppKey(id: "quit", title: "Quit", detail: "Releases the cameras", keys: "⌘Q"),

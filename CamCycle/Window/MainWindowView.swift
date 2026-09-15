@@ -58,8 +58,6 @@ struct MainWindowView: View {
             CamerasPane(model: model, windowState: windowState)
         case .effects:
             EffectsPane(model: model)
-        case .overlay:
-            OverlayPane(model: model)
         case .autoSwitch:
             AutoSwitchPane(model: model)
         case .shortcuts:
@@ -116,5 +114,23 @@ extension AppModel {
         Binding(
             get: { self.effects[keyPath: keyPath] },
             set: { value in self.updateEffects { $0[keyPath: keyPath] = value } })
+    }
+
+    /// The same for one overlay layer. The getter's fallback exists only for
+    /// the frame in which a row is removed while its control is still
+    /// mounted; the setter never writes to a layer that is not there.
+    func layerBinding<Value: Equatable>(
+        _ keyPath: WritableKeyPath<OverlayLayer, Value>, at index: Int
+    ) -> Binding<Value> {
+        Binding(
+            get: {
+                self.effects.layers.indices.contains(index)
+                    ? self.effects.layers[index][keyPath: keyPath]
+                    : OverlayLayer(cameraUniqueID: "")[keyPath: keyPath]
+            },
+            set: { value in
+                guard self.effects.layers.indices.contains(index) else { return }
+                self.updateEffects { $0.layers[index][keyPath: keyPath] = value }
+            })
     }
 }

@@ -47,7 +47,7 @@ enum ShortcutAction: Hashable, Codable, CaseIterable, Sendable {
     var detail: String {
         switch self {
         case .selectCamera(let position): return "Switch to camera \(position) in the list order"
-        case .cycleNext: return "Skips the overlay camera"
+        case .cycleNext: return "Skips overlay cameras"
         case .toggleAutoSwitch: return "Start or stop the rotation"
         case .togglePause: return "Release every camera"
         case .toggleBeRightBack: return "Show or hide your card"

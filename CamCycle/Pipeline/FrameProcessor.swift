@@ -9,10 +9,13 @@ import os.log
 private let log = Logger(subsystem: CamCycleConstants.appBundleIdentifier, category: "processor")
 private let signposter = OSSignposter(subsystem: CamCycleConstants.appBundleIdentifier, category: "processor")
 
-/// The newest frame from the overlay camera, stamped with the host time it
-/// arrived so a camera that has gone quiet is noticed.
+/// The newest frame from one overlay camera, stamped with the host time it
+/// arrived so a camera that has gone quiet is noticed, and with the camera
+/// it came from: a slot's previous camera keeps delivering until its session
+/// has reconfigured, and those frames must not be drawn as the new layer.
 struct OverlayFrame {
     let buffer: CVPixelBuffer
+    let cameraUniqueID: String
     let hostTime: CMTime
 }
 
@@ -28,7 +31,9 @@ struct MaskSample {
 /// pure function of its inputs.
 struct FrameInput {
     let source: CVPixelBuffer
-    let overlay: OverlayFrame?
+    /// One entry per layer slot, the slot's latest frame or nil. The layers
+    /// are combined latest-per-layer with no sync between them.
+    let overlays: [OverlayFrame?]
     let mask: MaskSample?
     let now: CMTime
 }
@@ -44,8 +49,7 @@ struct FrameInput {
 final class FrameProcessor {
 
     /// The virtual camera's one format, as a CoreImage rect.
-    static let output = CGRect(
-        x: 0, y: 0, width: CGFloat(CamCycleConstants.frameWidth), height: CGFloat(CamCycleConstants.frameHeight))
+    static let output = EffectSettings.outputRect
 
     /// A mask older than this is a person who has moved; better an unblurred
     /// frame than a blur that cuts through them.
@@ -71,7 +75,11 @@ final class FrameProcessor {
     private let maskFeather = CIFilter.gaussianBlur()
     private let maskMix = CIFilter.mix()
     private let blurBlend = CIFilter.blendWithMask()
-    private let insetBlend = CIFilter.blendWithMask()
+    /// One blend per layer slot. A single instance re-parameterised mid-graph
+    /// would work but reads as a bug; three cost nothing.
+    private let insetBlends: [CIFilter & CIBlendWithMask] = (0..<OverlayLayer.maximumCount).map { _ in
+        CIFilter.blendWithMask()
+    }
     private let bandBlur = CIFilter.gaussianBlur()
     private let bandDarken = CIFilter.colorMatrix()
 
@@ -81,10 +89,6 @@ final class FrameProcessor {
     /// How much of the picture's brightness the bands keep.
     private static let bandBrightness: CGFloat = 0.45
 
-    /// Framing for the overlay camera inside its inset; its own rotation,
-    /// mirror and zoom apply there just as the main preset applies to the frame.
-    var overlayCameraPreset = CameraPreset()
-
     /// The user's away image, decoded once by the model. Changing it discards
     /// the cached card.
     var beRightBackImage: CGImage? {
@@ -92,7 +96,10 @@ final class FrameProcessor {
     }
 
     private var nameTagCache: (tag: NameTag, rendered: (image: CIImage, size: CGSize)?)?
-    private var insetCache: (key: InsetKey, mask: CIImage?, border: CIImage?)?
+    /// Per layer slot: the mask and ring for the last `(rect, radius, border)`
+    /// that slot drew, so a drag re-rasterises only the layer being dragged.
+    private var insetCaches: [(key: InsetKey, mask: CIImage?, border: CIImage?)?] =
+        Array(repeating: nil, count: OverlayLayer.maximumCount)
     private var cardCache: (card: BeRightBackCard, buffer: CVPixelBuffer)?
     /// The safe rectangle for the last safe area seen; recomputed only when
     /// the choice changes, which is once per settings change at most.
@@ -150,10 +157,16 @@ final class FrameProcessor {
                 of: image, mask: mask, sourceExtent: source.extent, framing: framing,
                 strength: settings.blur.strength)
         }
-        if settings.overlay.enabled, let overlay = input.overlay,
-            (input.now - overlay.hostTime).seconds < Self.overlayStaleness
-        {
-            image = composited(overlay: overlay, layout: settings.overlay, safeArea: safeArea, over: image)
+        // List order is z-order: a later layer draws over an earlier one where
+        // they overlap. A layer with no fresh frame from its own camera is
+        // skipped and the ones after it still draw; the camera check is what
+        // makes a slot safe to reassign without waiting for its session.
+        for (slot, layer) in settings.layers.enumerated() where layer.enabled {
+            guard slot < input.overlays.count, let frame = input.overlays[slot],
+                frame.cameraUniqueID == layer.cameraUniqueID,
+                (input.now - frame.hostTime).seconds < Self.overlayStaleness
+            else { continue }
+            image = composited(frame: frame, layer: layer, slot: slot, safeArea: safeArea, over: image)
         }
         if settings.nameTag.enabled, let tag = nameTag(settings.nameTag) {
             let origin = FrameGeometry.tagOrigin(
@@ -309,22 +322,25 @@ final class FrameProcessor {
         return blurBlend.outputImage ?? image
     }
 
+    /// One layer's inset over the running composite, framed with the layer's
+    /// own rotation and mirror, through that slot's blend and artwork.
     private func composited(
-        overlay: OverlayFrame, layout: OverlayLayout, safeArea: CGRect, over base: CIImage
+        frame: OverlayFrame, layer: OverlayLayer, slot: Int, safeArea: CGRect, over base: CIImage
     ) -> CIImage {
-        let inset = FrameGeometry.insetRect(layout: layout, safeArea: safeArea, output: Self.output)
-        let artwork = insetArtwork(for: inset, layout: layout)
-        let source = CIImage(cvPixelBuffer: overlay.buffer)
-        let framedInset = framed(source, preset: overlayCameraPreset, into: inset).image
+        let inset = FrameGeometry.insetRect(layer: layer, safeArea: safeArea, output: Self.output)
+        let artwork = insetArtwork(slot: slot, rect: inset, cornerRadius: layer.cornerRadius, border: layer.border)
+        let source = CIImage(cvPixelBuffer: frame.buffer)
+        let framedInset = framed(source, preset: layer.insetPreset, into: inset).image
 
         var result = base
         if let mask = artwork.mask {
-            insetBlend.inputImage = framedInset
-            insetBlend.backgroundImage = base
-            insetBlend.maskImage = mask
-            result = insetBlend.outputImage ?? base
+            let blend = insetBlends[slot]
+            blend.inputImage = framedInset
+            blend.backgroundImage = base
+            blend.maskImage = mask
+            result = blend.outputImage ?? base
         }
-        if layout.border.enabled, let border = artwork.border {
+        if layer.border.enabled, let border = artwork.border {
             result = border.composited(over: result)
         }
         return result
@@ -339,14 +355,16 @@ final class FrameProcessor {
         return rendered
     }
 
-    private func insetArtwork(for rect: CGRect, layout: OverlayLayout) -> (mask: CIImage?, border: CIImage?) {
-        let key = InsetKey(rect: rect, cornerRadius: CGFloat(layout.cornerRadius), border: layout.border)
-        if let insetCache, insetCache.key == key { return (insetCache.mask, insetCache.border) }
+    private func insetArtwork(
+        slot: Int, rect: CGRect, cornerRadius: Double, border: OverlayBorder
+    ) -> (mask: CIImage?, border: CIImage?) {
+        let key = InsetKey(rect: rect, cornerRadius: CGFloat(cornerRadius), border: border)
+        if let cached = insetCaches[slot], cached.key == key { return (cached.mask, cached.border) }
         let mask = CardRenderer.insetMask(rect: rect, cornerRadius: key.cornerRadius)
-        let border = layout.border.enabled
-            ? CardRenderer.insetBorder(rect: rect, cornerRadius: key.cornerRadius, border: layout.border)
+        let ring = border.enabled
+            ? CardRenderer.insetBorder(rect: rect, cornerRadius: key.cornerRadius, border: border)
             : nil
-        insetCache = (key, mask, border)
-        return (mask, border)
+        insetCaches[slot] = (key, mask, ring)
+        return (mask, ring)
     }
 }

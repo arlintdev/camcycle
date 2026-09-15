@@ -2,7 +2,7 @@ import SwiftUI
 
 // The small vocabulary every pane is built from. Each piece reads its colours
 // from the palette in the environment and nothing else, which is what keeps
-// seven panes looking like one window.
+// six panes looking like one window.
 
 // MARK: - Containers
 

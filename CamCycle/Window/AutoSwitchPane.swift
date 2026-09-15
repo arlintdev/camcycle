@@ -57,8 +57,8 @@ struct AutoSwitchPane: View {
                             if model.isSelected(device) {
                                 PillBadge(text: "main", tone: .accent)
                             }
-                            if model.effects.overlay.enabled, device.uniqueID == model.effects.overlay.cameraUniqueID {
-                                PillBadge(text: "overlay · skipped", tone: .neutral)
+                            if case .overlay(let index, true) = model.role(of: device) {
+                                PillBadge(text: "overlay \(index + 1) · skipped", tone: .neutral)
                             }
                         }
                     }

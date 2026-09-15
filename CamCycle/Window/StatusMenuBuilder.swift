@@ -121,8 +121,8 @@ struct StatusMenuBuilder {
                 shortcut: position <= 9 ? .selectCamera(position) : nil)
             item.tag = position
             item.state = model.isSelected(device) ? .on : .off
-            if model.effects.overlay.enabled, device.uniqueID == model.effects.overlay.cameraUniqueID {
-                item.toolTip = "Currently the overlay camera. Selecting it swaps the two."
+            if case .overlay(let index, true) = model.role(of: device) {
+                item.toolTip = "Overlay \(index + 1). Selecting it turns that overlay off."
             }
             return item
         }
