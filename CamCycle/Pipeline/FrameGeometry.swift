@@ -53,33 +53,82 @@ enum FrameGeometry {
             && placement.scaledSize.height >= output.height - tolerance
     }
 
-    /// Where the picture-in-picture inset sits: anchored to a corner of
-    /// `safeArea`, sized as a fraction of its width. Always 16:9 and never
-    /// touching the edge, so a rounded corner reads as a card rather than a
-    /// crop. The margin scales with the safe area so the inset keeps its
-    /// proportions whatever the consumer shows; with the safe area equal to
-    /// `output` the result is identical to anchoring to the frame.
-    static func insetRect(
-        layout: OverlayLayout, safeArea: CGRect, output: CGRect, margin: CGFloat = 24
-    ) -> CGRect {
-        let margin = scaledMargin(margin, safeArea: safeArea, output: output)
-        let width = (safeArea.width * CGFloat(layout.sizeFraction)).rounded()
-        let height = (width * 9 / 16).rounded()
-        let x: CGFloat
-        let y: CGFloat
-        switch layout.corner {
-        case .topLeading, .bottomLeading:
-            x = safeArea.minX + margin
-        case .topTrailing, .bottomTrailing:
-            x = safeArea.maxX - margin - width
+    // MARK: Overlay insets
+
+    /// Where a layer's inset sits, in output pixels: a corner anchor with the
+    /// scaled margin, or a free centre clamped so the inset stays inside
+    /// `safeArea`. Always 16:9, sized as a fraction of the safe rectangle's
+    /// width, and never touching its edge, so a rounded corner reads as a card
+    /// rather than a crop. With the safe area equal to `output` a corner
+    /// placement is identical to anchoring to the frame.
+    static func insetRect(layer: OverlayLayer, safeArea: CGRect, output: CGRect, margin: CGFloat = 24) -> CGRect {
+        let space = InsetSpace(sizeFraction: layer.sizeFraction, safeArea: safeArea, output: output, margin: margin)
+        return space.rect(center: space.center(of: layer.placement))
+    }
+
+    /// The inset's centre in output pixels for a placement, inside the travel
+    /// rectangle. This is what a drag starts from.
+    static func insetCenter(
+        placement: LayerPlacement, sizeFraction: Double, safeArea: CGRect, output: CGRect, margin: CGFloat = 24
+    ) -> CGPoint {
+        InsetSpace(sizeFraction: sizeFraction, safeArea: safeArea, output: output, margin: margin).center(of: placement)
+    }
+
+    /// A corner's centre as a normalised top-down point — what `.free` would
+    /// store for the same spot, so a nudge can start from a corner.
+    static func normalizedCenter(
+        of corner: Corner, sizeFraction: Double, safeArea: CGRect, output: CGRect, margin: CGFloat = 24
+    ) -> CGPoint {
+        let space = InsetSpace(sizeFraction: sizeFraction, safeArea: safeArea, output: output, margin: margin)
+        return space.toNormalized(pixels: space.center(of: corner))
+    }
+
+    /// A normalised top-down centre pulled inside the travel rectangle. The
+    /// clamp happens in normalised units against bounds derived once from the
+    /// pixel travel, which makes it exactly idempotent: a value it produced is
+    /// returned unchanged, so a stored placement never drifts on load → save.
+    static func clampedNormalizedCenter(
+        _ center: CGPoint, sizeFraction: Double, safeArea: CGRect, output: CGRect, margin: CGFloat = 24
+    ) -> CGPoint {
+        InsetSpace(sizeFraction: sizeFraction, safeArea: safeArea, output: output, margin: margin).clamped(normalized: center)
+    }
+
+    /// A dragged centre in output pixels → clamped, snapped to the travel
+    /// rectangle's edges within `snapDistance`, and reported as normalised
+    /// along with which axes snapped. Snapping runs after clamping, so it can
+    /// only ever move the centre onto an edge the clamp already allows.
+    static func droppedCenter(
+        _ center: CGPoint, sizeFraction: Double, safeArea: CGRect, output: CGRect, snapDistance: CGFloat,
+        margin: CGFloat = 24
+    ) -> (normalized: CGPoint, snappedX: Bool, snappedY: Bool) {
+        let space = InsetSpace(sizeFraction: sizeFraction, safeArea: safeArea, output: output, margin: margin)
+        let clamped = space.clamped(pixels: center)
+        let x = snap(clamped.x, toEdgeOf: space.travelX, within: snapDistance)
+        let y = snap(clamped.y, toEdgeOf: space.travelY, within: snapDistance)
+        return (space.toNormalized(pixels: CGPoint(x: x.value, y: y.value)), x.snapped, y.snapped)
+    }
+
+    /// The corner whose anchor is `center` (output pixels), if any — the
+    /// drop-on-corner rule. Half a pixel of tolerance absorbs the round trip
+    /// through normalised coordinates; a centre snapped on both axes is on an
+    /// anchor by construction, so the tolerance never names the wrong one.
+    static func corner(
+        atCenter center: CGPoint, sizeFraction: Double, safeArea: CGRect, output: CGRect, margin: CGFloat = 24
+    ) -> Corner? {
+        let space = InsetSpace(sizeFraction: sizeFraction, safeArea: safeArea, output: output, margin: margin)
+        let tolerance: CGFloat = 0.5
+        return Corner.allCases.first { corner in
+            let anchor = space.center(of: corner)
+            return abs(anchor.x - center.x) < tolerance && abs(anchor.y - center.y) < tolerance
         }
-        switch layout.corner {
-        case .topLeading, .topTrailing:
-            y = safeArea.maxY - margin - height
-        case .bottomLeading, .bottomTrailing:
-            y = safeArea.minY + margin
-        }
-        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    private static func snap(
+        _ value: CGFloat, toEdgeOf range: ClosedRange<CGFloat>, within distance: CGFloat
+    ) -> (value: CGFloat, snapped: Bool) {
+        if abs(value - range.lowerBound) <= distance { return (range.lowerBound, true) }
+        if abs(value - range.upperBound) <= distance { return (range.upperBound, true) }
+        return (value, false)
     }
 
     /// Bottom-left corner of a name tag of `tagSize` at `position`, anchored
@@ -116,6 +165,103 @@ enum FrameGeometry {
     }
 
     // MARK: Shared derivation
+
+    /// Every quantity the inset functions need, derived once from the same
+    /// inputs so a rect, its centre, the clamp and the snap cannot disagree.
+    /// Pixels are CoreImage's (y up); normalised centres are top-down.
+    private struct InsetSpace {
+        let safeArea: CGRect
+        let size: CGSize
+        /// Where the inset's centre may be, in output pixels, per axis. A
+        /// single value on an axis when the inset cannot fit: it is centred
+        /// rather than pushed out. Ranges rather than a `CGRect` because a
+        /// rect's `maxX` is `minX + width`, which is not always the bound it
+        /// was built from, and the clamp below must be exact.
+        let travelX: ClosedRange<CGFloat>
+        let travelY: ClosedRange<CGFloat>
+        /// The travel in normalised top-down units, so a normalised clamp is
+        /// exactly idempotent rather than a round trip through pixels.
+        let normalizedX: ClosedRange<CGFloat>
+        let normalizedY: ClosedRange<CGFloat>
+
+        init(sizeFraction: Double, safeArea: CGRect, output: CGRect, margin: CGFloat) {
+            let margin = FrameGeometry.scaledMargin(margin, safeArea: safeArea, output: output)
+            let width = (safeArea.width * CGFloat(sizeFraction)).rounded()
+            let height = (width * 9 / 16).rounded()
+            self.safeArea = safeArea
+            size = CGSize(width: width, height: height)
+
+            var minX = safeArea.minX + margin + width / 2
+            var maxX = safeArea.maxX - margin - width / 2
+            if maxX < minX {
+                minX = safeArea.midX
+                maxX = minX
+            }
+            var minY = safeArea.minY + margin + height / 2
+            var maxY = safeArea.maxY - margin - height / 2
+            if maxY < minY {
+                minY = safeArea.midY
+                maxY = minY
+            }
+            travelX = minX...maxX
+            travelY = minY...maxY
+
+            // Top-down: the lowest normalised y is the highest pixel y.
+            let low = Self.normalized(CGPoint(x: minX, y: maxY), in: safeArea)
+            let high = Self.normalized(CGPoint(x: maxX, y: minY), in: safeArea)
+            normalizedX = low.x...high.x
+            normalizedY = low.y...high.y
+        }
+
+        /// The corner anchors sit on the travel rectangle's corners, which is
+        /// what makes them the 2.2 positions exactly.
+        func center(of corner: Corner) -> CGPoint {
+            switch corner {
+            case .topLeading: return CGPoint(x: travelX.lowerBound, y: travelY.upperBound)
+            case .topTrailing: return CGPoint(x: travelX.upperBound, y: travelY.upperBound)
+            case .bottomLeading: return CGPoint(x: travelX.lowerBound, y: travelY.lowerBound)
+            case .bottomTrailing: return CGPoint(x: travelX.upperBound, y: travelY.lowerBound)
+            }
+        }
+
+        func center(of placement: LayerPlacement) -> CGPoint {
+            switch placement {
+            case .corner(let corner):
+                return center(of: corner)
+            case .free(let x, let y):
+                return toPixels(normalized: clamped(normalized: CGPoint(x: x, y: y)))
+            }
+        }
+
+        func toPixels(normalized point: CGPoint) -> CGPoint {
+            CGPoint(x: safeArea.minX + point.x * safeArea.width, y: safeArea.maxY - point.y * safeArea.height)
+        }
+
+        func toNormalized(pixels point: CGPoint) -> CGPoint {
+            Self.normalized(point, in: safeArea)
+        }
+
+        func clamped(pixels point: CGPoint) -> CGPoint {
+            CGPoint(x: point.x.clamped(to: travelX), y: point.y.clamped(to: travelY))
+        }
+
+        func clamped(normalized point: CGPoint) -> CGPoint {
+            CGPoint(x: point.x.clamped(to: normalizedX), y: point.y.clamped(to: normalizedY))
+        }
+
+        /// Rounded to whole pixels so the mask and ring, rasterised at this
+        /// size, land on pixel boundaries.
+        func rect(center: CGPoint) -> CGRect {
+            CGRect(
+                x: (center.x - size.width / 2).rounded(), y: (center.y - size.height / 2).rounded(),
+                width: size.width, height: size.height)
+        }
+
+        private static func normalized(_ point: CGPoint, in safeArea: CGRect) -> CGPoint {
+            CGPoint(x: (point.x - safeArea.minX) / safeArea.width, y: (safeArea.maxY - point.y) / safeArea.height)
+        }
+    }
+
 
     /// Every quantity the public functions need, derived once from the same
     /// inputs so `framing`, `panTravel` and `coversOutput` cannot disagree.

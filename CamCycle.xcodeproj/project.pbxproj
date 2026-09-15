@@ -56,13 +56,15 @@
 		B0000031000000000000001 /* ExtensionStatusPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000035000000000000001 /* ExtensionStatusPane.swift */; };
 		B0000032000000000000001 /* PreferencesPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000036000000000000001 /* PreferencesPane.swift */; };
 		B0000037000000000000001 /* EffectsPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003B000000000000001 /* EffectsPane.swift */; };
-		B0000038000000000000001 /* OverlayPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003C000000000000001 /* OverlayPane.swift */; };
 		B0000039000000000000001 /* BeRightBackEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003D000000000000001 /* BeRightBackEditor.swift */; };
 		B0000033000000000000001 /* KeyCombo.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000037000000000000001 /* KeyCombo.swift */; };
 		B0000034000000000000001 /* ShortcutBindings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000038000000000000001 /* ShortcutBindings.swift */; };
 		B0000035000000000000001 /* KeyComboFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000039000000000000001 /* KeyComboFormatter.swift */; };
 		B0000036000000000000001 /* ShortcutRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003A000000000000001 /* ShortcutRecorder.swift */; };
 		B000003A000000000000001 /* AppModel+Shortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003E000000000000001 /* AppModel+Shortcuts.swift */; };
+		B000003B000000000000001 /* AppModel+Layers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003F000000000000001 /* AppModel+Layers.swift */; };
+		B000003C000000000000001 /* CameraCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000040000000000000001 /* CameraCard.swift */; };
+		B000003D000000000000001 /* PreviewInsets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000041000000000000001 /* PreviewInsets.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -143,13 +145,15 @@
 		A0000035000000000000001 /* ExtensionStatusPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionStatusPane.swift; sourceTree = "<group>"; };
 		A0000036000000000000001 /* PreferencesPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferencesPane.swift; sourceTree = "<group>"; };
 		A000003B000000000000001 /* EffectsPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EffectsPane.swift; sourceTree = "<group>"; };
-		A000003C000000000000001 /* OverlayPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OverlayPane.swift; sourceTree = "<group>"; };
 		A000003D000000000000001 /* BeRightBackEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BeRightBackEditor.swift; sourceTree = "<group>"; };
 		A0000037000000000000001 /* KeyCombo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyCombo.swift; sourceTree = "<group>"; };
 		A0000038000000000000001 /* ShortcutBindings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutBindings.swift; sourceTree = "<group>"; };
 		A0000039000000000000001 /* KeyComboFormatter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyComboFormatter.swift; sourceTree = "<group>"; };
 		A000003A000000000000001 /* ShortcutRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutRecorder.swift; sourceTree = "<group>"; };
 		A000003E000000000000001 /* AppModel+Shortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Shortcuts.swift"; sourceTree = "<group>"; };
+		A000003F000000000000001 /* AppModel+Layers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Layers.swift"; sourceTree = "<group>"; };
+		A0000040000000000000001 /* CameraCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraCard.swift; sourceTree = "<group>"; };
+		A0000041000000000000001 /* PreviewInsets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewInsets.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -195,6 +199,7 @@
 				A0000014000000000000001 /* AppModel.swift */,
 				A0000027000000000000001 /* AppModel+Effects.swift */,
 				A000003E000000000000001 /* AppModel+Shortcuts.swift */,
+				A000003F000000000000001 /* AppModel+Layers.swift */,
 				A0000015000000000000001 /* ExtensionStatusMonitor.swift */,
 				A0000018000000000000001 /* Dialogs.swift */,
 				A0000019000000000000001 /* SystemSettingsPane.swift */,
@@ -275,8 +280,9 @@
 				A0000035000000000000001 /* ExtensionStatusPane.swift */,
 				A0000036000000000000001 /* PreferencesPane.swift */,
 				A000003B000000000000001 /* EffectsPane.swift */,
-				A000003C000000000000001 /* OverlayPane.swift */,
 				A000003D000000000000001 /* BeRightBackEditor.swift */,
+				A0000040000000000000001 /* CameraCard.swift */,
+				A0000041000000000000001 /* PreviewInsets.swift */,
 			);
 			path = Window;
 			sourceTree = "<group>";
@@ -427,13 +433,15 @@
 				B0000031000000000000001 /* ExtensionStatusPane.swift in Sources */,
 				B0000032000000000000001 /* PreferencesPane.swift in Sources */,
 				B0000037000000000000001 /* EffectsPane.swift in Sources */,
-				B0000038000000000000001 /* OverlayPane.swift in Sources */,
 				B0000039000000000000001 /* BeRightBackEditor.swift in Sources */,
 				B0000033000000000000001 /* KeyCombo.swift in Sources */,
 				B0000034000000000000001 /* ShortcutBindings.swift in Sources */,
 				B0000035000000000000001 /* KeyComboFormatter.swift in Sources */,
 				B0000036000000000000001 /* ShortcutRecorder.swift in Sources */,
 				B000003A000000000000001 /* AppModel+Shortcuts.swift in Sources */,
+				B000003B000000000000001 /* AppModel+Layers.swift in Sources */,
+				B000003C000000000000001 /* CameraCard.swift in Sources */,
+				B000003D000000000000001 /* PreviewInsets.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -464,7 +472,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 2S4A4V6TJD;
@@ -478,7 +486,7 @@
 					"$(inherited)",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 2.2;
+				MARKETING_VERSION = 2.3;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
@@ -494,7 +502,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 2S4A4V6TJD;
@@ -503,7 +511,7 @@
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_NO_COMMON_BLOCKS = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 2.2;
+				MARKETING_VERSION = 2.3;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;

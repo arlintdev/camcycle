@@ -2,8 +2,8 @@
 
 A macOS app that gives you a global keyboard shortcut to switch which camera
 your video apps are using — with a live preview of what they receive, effects
-applied before the frame leaves your Mac, a second camera as a
-picture-in-picture inset, and a menu bar item for when the window is closed.
+applied before the frame leaves your Mac, up to three cameras as
+picture-in-picture layers, and a menu bar item for when the window is closed.
 
 macOS has no system-wide "current camera" setting — Zoom, Meet, FaceTime and the
 rest each pick a device themselves, and changing it means digging through that
@@ -22,7 +22,7 @@ reconfiguration.
 | `⌃⌘P` | Pause sharing — release every camera |
 | `⌃⌘B` | Be Right Back — send your card instead of video |
 | `⌘,` | Open Preferences in the CamCycle window |
-| `⌘1` … `⌘7` | Jump to a section of the window, in sidebar order |
+| `⌘1` … `⌘6` | Jump to a section of the window, in sidebar order |
 | `⌥⌘P` | Collapse or expand the preview |
 
 The `⌃⌘` shortcuts are global and those are only the defaults. In the
@@ -73,15 +73,18 @@ CamCycle lives in the Dock and in the menu bar. The window opens at launch
 running, clicking the Dock icon or **Open CamCycle** in the menu bar brings it
 back, and **Quit** (`⌘Q`) releases the cameras and exits.
 
-The sidebar has seven sections; every one keeps the **live preview** pinned at
+The sidebar has six sections; every one keeps the **live preview** pinned at
 the top.
 
-- **Preview & Cameras** — the camera list with each one's shortcut and rotation
-  membership, and the **Be Right Back** card editor.
-- **Effects** — the safe area for apps that crop; per-camera zoom, pan,
-  rotation and mirror; brightness, contrast, saturation, warmth and
-  sharpness; background blur; a name tag.
-- **Overlay** — a second camera as a picture-in-picture inset.
+- **Preview & Cameras** — where the shot is built. One row per camera with a
+  **Main / Overlay / Off** role control, its shortcut and rotation membership;
+  a row opens to that camera's own controls (zoom, pan, rotation and mirror
+  for the main camera; position, size, rotation, mirror, corner radius and
+  border for an overlay). Overlays are dragged into place on the preview and
+  nudged with the arrow keys; ↑/↓ on a row changes which overlay draws on top.
+- **Effects** — the safe area for apps that crop; brightness, contrast,
+  saturation, warmth and sharpness; background blur; a name tag; the **Be
+  Right Back** card editor.
 - **Auto-Switch** — the rotation timer and its members.
 - **Shortcuts** — the global table with a recorder per shortcut, and
   *Shortcuts work in games*.
@@ -105,21 +108,21 @@ and *BRB* states, a chip that says *Not reaching other apps* until the
 extension is fed, and quick buttons for Pause, Be Right Back, Mirror and Blur.
 `⌥⌘P` collapses it to a one-line strip.
 
+The preview is also where the shot is arranged by hand: drag an overlay inset
+to move it (it snaps to the edges of the safe area and shows a thin accent
+outline while it moves), and drag anywhere else to pan a zoomed-in main
+picture. An overlay that is off because its camera became the main camera is
+named by an *Overlay N off* chip next to the LIVE badge.
+
 It costs nothing while the window is hidden, minimised, covered or collapsed:
 the pipeline stops handing frames to it altogether.
 
 ## Effects
 
 Everything here is applied inside CamCycle, before the frame reaches the
-virtual camera, so it works in every app without that app knowing.
-
-**Framing — saved per camera.** Zoom 1×–4×, pan, rotation in 90° steps for a
-camera mounted sideways or upside down (with *Fit* or *Fill* for the portrait
-result), and mirror. These are remembered for each physical camera and come
-back when you select it again: the sideways-mounted camera wants its rotation
-every time, the camera next to it does not. When zoomed in you can drag the
-preview to pan. *Reset this camera* forgets one camera's framing; other
-cameras keep theirs.
+virtual camera, so it works in every app without that app knowing. The
+per-camera framing (zoom, pan, rotation, mirror) is not here: it lives on each
+camera's row on Preview & Cameras, under *Building the shot* below.
 
 **Colour.** Brightness, contrast, saturation, warmth and sharpness, global.
 At their defaults the colour stage is skipped entirely, so an untouched
@@ -151,16 +154,17 @@ shows a centred square — the middle 720×720 of the 1280×720 — and Meet and
 Zoom gallery tiles often crop to 4:3. An overlay inset or a name tag anchored
 to the corner of the full frame is cut off or half visible there.
 
-The **Framing** card at the top of the Effects section sets a **safe area**:
+The **Safe area** card at the top of the Effects section sets it:
 *Widescreen* (the whole frame, the default), *4:3* (the centred 960×720) or
 *Square* (the centred 720×720). It is global, remembered, and does three
 things:
 
-- **Anchoring.** The overlay inset and the name tag are placed relative to the
+- **Anchoring.** Overlay insets and the name tag are placed relative to the
   safe area rather than the frame — its corners, its bottom-centre, its width
-  for the inset's size percentage — with the margins scaled to match, so what
-  Slack shows is the layout you designed, only cropped. At *Widescreen* nothing
-  moves: the output is identical to 2.0.
+  for an inset's size percentage, and a dragged inset can go anywhere inside
+  it but not outside — with the margins scaled to match, so what Slack shows
+  is the layout you designed, only cropped. At *Widescreen* nothing moves: the
+  output is identical to 2.0.
 - **Guide.** With a safe area set, the live preview outlines it in the accent
   colour, dims everything outside it and labels it *Square (Slack)* or *4:3*, so
   you see exactly what the cropping app will show. *Show guide in preview*
@@ -176,20 +180,57 @@ things:
 The safe area can also be switched from the menu bar item (**Safe Area**), for
 the moment a Slack call starts.
 
-## Overlay camera
+## Building the shot
 
-The **Overlay** section composites a second physical camera as an inset over
-the main one — an iPhone's Desk View in the corner of your face camera, say.
-Pick the corner, the size (15–40 % of the width), the corner radius, and an
-optional border with its width and colour. The inset keeps its own camera's
-zoom, rotation and mirror.
+**Preview & Cameras** is where the shot is put together. Every camera has one
+row and one role — **Main**, **Overlay** or **Off** — and a row opens (click
+it, or press Return with it focused) to the controls for that role. One row is
+open at a time, and the window remembers which.
 
-macOS has no multi-camera session, so the overlay camera gets a capture
-session of its own; the two feeds meet on the way out, with the newest overlay
-frame drawn over each main frame. The overlay camera cannot be the main
-camera: selecting the overlay camera as the main one swaps the two, and
-Auto-Switch and `⌃⌘0` skip it. Turning the overlay off, pausing, or unplugging
-the camera releases it, so its indicator light goes out.
+**The main camera.** Zoom 1×–4×, pan, rotation in 90° steps for a camera
+mounted sideways or upside down (with *Fit* or *Fill* for the portrait
+result), and mirror. These are remembered for each physical camera and come
+back when it is the main camera again: the sideways-mounted camera wants its
+rotation every time, the camera next to it does not. When zoomed in you can
+drag the preview to pan. *Reset this camera* forgets one camera's framing;
+other cameras keep theirs.
+
+**Overlays.** Choosing *Overlay* on a row composites that camera as an inset
+over the main picture — an iPhone's Desk View in the corner of your face
+camera, say. Up to three; a fourth *Overlay* option is greyed out with a
+tooltip saying so. Each overlay has:
+
+- **Placement** — one of the four corners, or anywhere inside the safe area:
+  drag the inset on the preview and it follows the pointer, snapping to the
+  safe area's edges when it gets within a few points; the position picker
+  then says *Custom*, and dropping it back in a corner names the corner
+  again. With the row focused, the arrow keys nudge it by 1 % (5 % with
+  Shift). Positions are relative to the safe area, so a shot arranged for
+  Slack stays whole in Slack.
+- **Size** — 15–40 % of the safe area's width, always 16:9.
+- **Rotation and mirror** — per overlay, at zoom 1, so a sideways-mounted
+  desk camera is upright in its inset. (An overlay migrated from 2.2 keeps
+  the rotation and mirror its camera had, so the inset looks as it did; from
+  then on the camera's main-role framing is no longer read for insets.)
+- **Corner radius**, and an optional **border** with its width and colour.
+- *Reset layer* puts all of that back; the camera and the slot stay.
+
+Overlays draw in the order of their badge numbers — a higher number is on
+top where two overlap — and ↑/↓ on a row (*Send backward* / *Bring forward*)
+change that order.
+
+macOS has no multi-camera session, so each overlay camera gets a capture
+session of its own; the feeds meet on the way out, with the newest frame from
+each overlay drawn over each main frame, in order. A camera holds one role at
+a time. Auto-Switch and `⌃⌘0` skip overlay cameras; if you select an overlay's
+camera as the main one anyway — `⌃⌘n`, the menu, a click on *Main* — that
+overlay is turned **off**, not moved: its badge dims, its row and an *Overlay N
+off* chip on the preview say why, and choosing *Overlay* on that row again
+once another camera is main brings it back exactly where it was. Turning an
+overlay off, reordering, pausing, or unplugging the camera releases it, so its
+indicator light goes out; an unplugged overlay's row says *not connected* and
+offers *Remove* to free the slot, and it re-attaches on its own if the camera
+comes back.
 
 ## Be Right Back
 
@@ -205,7 +246,8 @@ with no camera in use.
 
 ## Pausing
 
-**Pause Sharing** (`⌃⌘P`) stops both capture sessions outright. Every physical
+**Pause Sharing** (`⌃⌘P`) stops every capture session outright — the main
+camera's and each overlay's. Every physical
 camera is released, so the indicator light goes out and other apps can claim
 the camera exclusively. The virtual camera stays published — apps that have
 selected it keep working — and shows a placeholder card instead of video.
@@ -262,9 +304,9 @@ you need it.
   system look.
 - **Open at Login** and **Start hidden** — with both on, CamCycle comes up in
   the Dock and menu bar with no window; the Dock icon opens it.
-- The window remembers its size, position, the section you were in and
-  whether the preview was collapsed. Reduce Motion in System Settings turns
-  off its animations.
+- The window remembers its size, position, the section you were in, whether
+  the preview was collapsed and which camera row was open. Reduce Motion in
+  System Settings turns off its animations.
 
 ## Privacy
 
@@ -278,11 +320,11 @@ once, when you choose it and at launch.
 ## How it works
 
 ```
-main camera ───► CameraFeed ─┐
-                             ├─► FrameProcessor ──► sink stream ──► CamCycleExtension ──► source stream ──► Zoom / Meet / …
-overlay camera ► CameraFeed ─┘   (framing, colour,  (CoreMediaIO)   (virtual camera)
-                                  blur, inset, tag)        │
-  Vision person segmentation ─────────┘                    └──► preview (the same buffer, zero-copy)
+main camera ──────────────► CameraFeed ─┐
+                                        ├─► FrameProcessor ──► sink stream ──► CamCycleExtension ──► source stream ──► Zoom / Meet / …
+overlay cameras (up to 3) ► CameraFeed ─┘   (framing, colour,  (CoreMediaIO)   (virtual camera)
+                            (one each)       blur, insets, tag)       │
+  Vision person segmentation ────────────────────┘                    └──► preview (the same buffer, zero-copy)
 ```
 
 - **CamCycleExtension** is a CoreMediaIO camera extension. It publishes the
@@ -290,8 +332,8 @@ overlay camera ► CameraFeed ─┘   (framing, colour,  (CoreMediaIO)   (virtu
   and a *sink* stream that acts as a private inbox. It relays sink to source,
   and draws a placeholder card whenever nothing is feeding it. It is unchanged
   in 2.0.
-- **CamCycle.app** captures the selected camera (and, when the overlay is on,
-  a second one in its own session), runs each frame through the effects chain
+- **CamCycle.app** captures the selected camera (and each overlay camera in a
+  session of its own), runs each frame through the effects chain
   on one processing queue, renders the result as 1280×720 NV12 (`420v`,
   BT.709 video range), and enqueues it on the sink stream. The very same
   buffer is handed to the preview's display layer, so the preview is the
@@ -317,11 +359,11 @@ Everything lives in the app's UserDefaults; nothing is written elsewhere.
 | --- | --- |
 | `SelectedCameraUniqueID`, `ExcludedFromRotation`, `AutoSwitchInterval`, `AutoSwitchEnabled`, `ShortcutsWorkInGames` | As in 1.x |
 | `MirrorOutgoingImage` | The 1.x mirror switch, read once as the starting point for cameras that have no framing of their own |
-| `GlobalEffectSettings` | Safe area and fit mode, colour, blur strength and quality, name tag, overlay layout, Be Right Back card (JSON) |
+| `GlobalEffectSettings` | Safe area and fit mode, colour, blur strength and quality, name tag, overlay layers, Be Right Back card (JSON). A 2.2 file's single overlay is read once as the first layer and written back in the new shape |
 | `CameraPresets` | Zoom, pan, rotation and mirror per camera unique ID (JSON) |
 | `BeRightBackImageBookmark` | A bookmark to the chosen picture |
 | `ShortcutBindings` | The shortcut table, only while it differs from the defaults (JSON) |
-| `StartHidden`, `AppearanceFollowsSystem`, `PreviewCollapsed`, `LastSection` | Window and startup preferences |
+| `StartHidden`, `AppearanceFollowsSystem`, `PreviewCollapsed`, `LastSection`, `ExpandedCameraID` | Window and startup preferences |
 
 Whether blur is on and whether Be Right Back is showing are deliberately not
 stored: both start off at every launch.
@@ -409,8 +451,10 @@ something under `CamCycleExtension/` or `Shared/` changes:
 2.0 is an example of a release that changes only the app: the window, the
 effects, the overlay and the shortcuts all live on the app side of the sink, so
 the app moved from 1.8 to 2.0 while the extension stayed at 1.7 and needed no
-new approval. 2.1 (the safe area) is another: the app moved to 2.1 and the
-extension stayed at 1.7. The switch from BGRA to NV12 before it was the other kind — the
+new approval. 2.1 (the safe area) and 2.3 (layers) are others: the app moved
+to 2.1 and then 2.3 while the extension stayed at 1.7 — three overlay sessions
+and their compositing live entirely on the app side of the sink. The switch
+from BGRA to NV12 before them was the other kind — the
 extension's advertised format moved, so it went from 1.6 to 1.7 and the app
 from 1.7 to 1.8.
 
@@ -455,11 +499,22 @@ approved by a person — so this is the manual acceptance pass for a release:
    switching away and back.
 6. Blur at *Balanced* holds at least 25 fps on Apple silicon (fps badge); try
    *Fast* and *Accurate*, and look for the *Reduced to …* hint if it steps down.
-7. Overlay in every corner and size; swap via `⌃⌘n` and via a click;
-   Auto-Switch and `⌃⌘0` skip the overlay camera.
-   Then set the safe area to *Square*: the guide appears, the inset and name
-   tag move inside it and Slack's preview shows them whole; fit mode with
-   blurred and black sides; back at *Widescreen* the picture is as before.
+7. Layers: choose *Overlay* on a second camera — it appears bottom-right; on
+   a third — bottom-left. Drag one anywhere and watch it snap to the safe
+   rectangle's edges with the picker saying *Custom*; drop it in a corner and
+   the picker names the corner. Set the safe area to *Square*: the guide
+   appears, every inset and the name tag stay inside it and Slack's preview
+   shows them whole; fit mode with blurred and black sides; back at
+   *Widescreen* the picture is as before. Reorder with ↑/↓ and watch which
+   overlay draws on top where they overlap; rotate and mirror a layer. Press
+   `⌃⌘n` for an overlay's camera: that overlay turns off, its row and the
+   preview chip say why, and Auto-Switch keeps skipping the other overlay;
+   choose *Overlay* on it again once another camera is main. Unplug an
+   overlay camera: its row says *not connected* and *Remove* frees the slot.
+   Pause turns every camera light off and Resume brings every inset back. A
+   fourth *Overlay* option is greyed with its tooltip. Arrow keys nudge a
+   focused overlay row. Under Reduce Motion the row expansion and the drag
+   outline switch without animating.
 8. Be Right Back: the camera light stays on, resume is instant, the image card
    works, Pause plus Be Right Back still shows the card.
 9. Rebind `⌃⌘P` to `⌥⌘P`: chips update everywhere, the old combination does
@@ -477,8 +532,8 @@ approved by a person — so this is the manual acceptance pass for a release:
 | --- | --- |
 | `CamCycle/CamCycleApp.swift` | AppKit entry point |
 | `CamCycle/AppDelegate.swift` | Lifecycle, status item, Dock menu, the main window |
-| `CamCycle/AppModel.swift`, `AppModel+Effects.swift`, `AppModel+Shortcuts.swift` | The one source of truth: owns every component, publishes state, takes intents |
-| `CamCycle/Window/` | Theme tokens, components, window controller, menus, sidebar, preview panel and the seven panes |
+| `CamCycle/AppModel.swift`, `AppModel+Effects.swift`, `AppModel+Layers.swift`, `AppModel+Shortcuts.swift` | The one source of truth: owns every component, publishes state, takes intents |
+| `CamCycle/Window/` | Theme tokens, components, window controller, menus, sidebar, preview panel with its inset handles, the camera row and the six panes |
 | `CamCycle/Pipeline/` | Effect settings and persistence, the effects chain, segmentation, preview relay, camera feeds |
 | `CamCycle/Shortcuts/` | Key combos, the persisted shortcut table, symbol formatting, the recorder |
 | `CamCycle/Dialogs.swift` | Alerts the menus and window share |

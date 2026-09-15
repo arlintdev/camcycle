@@ -17,15 +17,20 @@ final class CameraFeed: NSObject {
     private let session = AVCaptureSession()
     private let output = AVCaptureVideoDataOutput()
     private let sessionQueue: DispatchQueue
+    private let deliveryQueue: DispatchQueue
     private let preferredPreset: AVCaptureSession.Preset?
 
     // Confined to `sessionQueue`.
     private var currentInput: AVCaptureDeviceInput?
     private var isPaused = false
 
-    /// Delivered on the delivery queue with the frame's presentation time.
-    /// Set once before the first `use(_:)`.
-    var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
+    /// Delivered on the delivery queue with the unique ID of the camera that
+    /// produced the frame and the frame's presentation time. The camera is
+    /// read from the frame's own connection rather than from `currentInput`:
+    /// a swap is committed on the session queue while frames from the camera
+    /// being removed may still be queued for delivery, and only the
+    /// connection names those correctly. Set once before the first `use(_:)`.
+    var onFrame: ((CVPixelBuffer, String, CMTime) -> Void)?
 
     init(
         name: String, sessionQueueLabel: String, deliveryQueue: DispatchQueue,
@@ -33,6 +38,7 @@ final class CameraFeed: NSObject {
     ) {
         self.name = name
         sessionQueue = DispatchQueue(label: sessionQueueLabel)
+        self.deliveryQueue = deliveryQueue
         self.preferredPreset = preferredPreset
         super.init()
 
@@ -52,14 +58,23 @@ final class CameraFeed: NSObject {
         sessionQueue.async {
             self.session.beginConfiguration()
 
-            if let currentInput = self.currentInput {
-                self.session.removeInput(currentInput)
+            let removedInput = self.currentInput
+            if let removedInput {
+                self.session.removeInput(removedInput)
                 self.currentInput = nil
             }
 
             defer {
                 self.session.commitConfiguration()
                 self.updateRunState()
+                // A port's back-reference to its input is unowned, and the
+                // delegate reads it to name the frame's camera. Frames from
+                // the removed input can still be queued for delivery behind
+                // this commit, so the input is released on that queue after
+                // them rather than here, where it could be gone before they run.
+                if let removedInput {
+                    self.deliveryQueue.async { withExtendedLifetime(removedInput) {} }
+                }
             }
 
             guard let device else {
@@ -129,7 +144,12 @@ extension CameraFeed: AVCaptureVideoDataOutputSampleBufferDelegate {
         _ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard let source = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        onFrame?(source, CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+        // A data output's connection is fed by exactly one device input, so
+        // the port names the camera even for a frame delivered after that
+        // input was swapped out.
+        guard let source = CMSampleBufferGetImageBuffer(sampleBuffer),
+            let device = (connection.inputPorts.first?.input as? AVCaptureDeviceInput)?.device
+        else { return }
+        onFrame?(source, device.uniqueID, CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
     }
 }

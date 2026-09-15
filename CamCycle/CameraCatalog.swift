@@ -30,6 +30,12 @@ final class CameraCatalog: ObservableObject {
 
     var onSelectionChange: ((AVCaptureDevice?) -> Void)?
 
+    /// Cameras a disconnect fallback passes over when it can — the enabled
+    /// overlays', supplied by the model the way `selectNext(skipping:)` gets
+    /// them — so losing the main camera does not turn an overlay off while a
+    /// camera with no role is available.
+    var fallbackSkipping: (() -> Set<String>)?
+
     init() {
         var deviceTypes: [AVCaptureDevice.DeviceType] = [
             .builtInWideAngleCamera,
@@ -82,11 +88,17 @@ final class CameraCatalog: ObservableObject {
         cameras = discovered
 
         // A disconnected camera should not leave the virtual camera stranded.
-        if let selected, !cameras.contains(where: { $0.uniqueID == selected.uniqueID }) {
-            select(cameras.first)
-        } else if selected == nil {
-            select(cameras.first)
+        if selected == nil || !cameras.contains(where: { $0.uniqueID == selected?.uniqueID }) {
+            select(fallbackCamera)
         }
+    }
+
+    /// The first camera without a role; an overlay's camera only when
+    /// nothing else is connected, because a main camera matters more than an
+    /// inset.
+    private var fallbackCamera: AVCaptureDevice? {
+        let skipping = fallbackSkipping?() ?? []
+        return cameras.first { !skipping.contains($0.uniqueID) } ?? cameras.first
     }
 
     // MARK: Selection

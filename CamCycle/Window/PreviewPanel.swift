@@ -9,9 +9,13 @@ import SwiftUI
 /// mounted while collapsed — only its height and opacity change — so the
 /// display layer is never handed from one `NSView` to another.
 ///
-/// When the picture is zoomed in, dragging it pans: the drag is converted
-/// from preview points to output pixels and then to the normalised pan the
-/// preset stores, so the picture follows the pointer one-to-one.
+/// Two drags live on the video. A drag that starts inside an overlay inset
+/// moves that layer; a drag anywhere else pans the zoomed picture. The inset
+/// handles sit above the pan surface, so "pan only when the pointer is not
+/// over an inset" is hit-testing order rather than a rule. Both surfaces
+/// only report hover and drag; the panel derives one cursor from those
+/// reports, which is what stops the two from fighting as the pointer
+/// crosses between them.
 ///
 /// With a safe area set, a guide over the video shows what a cropping app
 /// will keep. It is window chrome, drawn here and never into the frame.
@@ -28,11 +32,18 @@ struct PreviewPanel: View {
     /// it, so a drag never accumulates rounding.
     @State private var panAtDragStart: (x: Double, y: Double)?
 
+    // Cursor inputs. The surfaces write these and nothing else; `cursor`
+    // below is the one place they are turned into an `NSCursor`.
+    @State private var panHovering = false
+    @State private var panDragging = false
+    @State private var hoveredInset: Int?
+    @State private var draggingInset: Int?
+
     var body: some View {
         let collapsed = windowState.previewCollapsed
         let travel = model.panTravel
-        let canPan = !collapsed && !model.isPaused && !model.isBeRightBack
-            && (travel.width > 0.5 || travel.height > 0.5)
+        let interactive = !collapsed && !model.isPaused && !model.isBeRightBack
+        let canPan = interactive && (travel.width > 0.5 || travel.height > 0.5)
         ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: Theme.Radius.preview, style: .continuous)
                 .fill(collapsed ? palette.card : palette.previewBackground)
@@ -42,7 +53,10 @@ struct PreviewPanel: View {
                 .allowsHitTesting(false)
                 .accessibilityLabel("Live preview of the outgoing video")
                 .accessibilityValue(accessibilityValue)
-                .accessibilityHint(canPan ? "Drag to pan the zoomed picture" : "")
+                .accessibilityHint(
+                    dragHint(
+                        canPan: canPan,
+                        hasInsets: interactive && model.layers.contains { $0.layer.enabled && $0.device != nil }))
 
             if !collapsed, !model.isPaused, model.effects.framing.guideIsVisible {
                 SafeAreaGuide(safeArea: model.effects.framing.safeArea, videoSize: videoSize)
@@ -53,6 +67,11 @@ struct PreviewPanel: View {
 
             if canPan {
                 panSurface(travel: travel)
+            }
+
+            if interactive {
+                PreviewInsets(
+                    model: model, videoSize: videoSize, hoveredInset: $hoveredInset, draggingInset: $draggingInset)
             }
 
             if collapsed {
@@ -67,6 +86,7 @@ struct PreviewPanel: View {
             RoundedRectangle(cornerRadius: Theme.Radius.preview, style: .continuous)
                 .strokeBorder(palette.cardBorder, lineWidth: 1))
         .animation(Theme.motion(reduce: reduceMotion), value: collapsed)
+        .onChange(of: cursor(canPan: canPan)) { _, cursor in cursor.nsCursor.set() }
     }
 
     /// 16:9 for the width on offer, but never more than 40 % of the window and
@@ -86,10 +106,43 @@ struct PreviewPanel: View {
         return CGSize(width: width, height: width * 9 / 16)
     }
 
+    // MARK: Cursor
+
+    private enum Cursor: Equatable {
+        case arrow, openHand, closedHand
+
+        var nsCursor: NSCursor {
+            switch self {
+            case .arrow: return .arrow
+            case .openHand: return .openHand
+            case .closedHand: return .closedHand
+            }
+        }
+    }
+
+    /// Closed hand while either drag is under way, open hand over anything
+    /// that can be dragged, arrow otherwise. An inset is draggable whether or
+    /// not the picture can pan.
+    private func cursor(canPan: Bool) -> Cursor {
+        if draggingInset != nil || panDragging { return .closedHand }
+        if hoveredInset != nil || (canPan && panHovering) { return .openHand }
+        return .arrow
+    }
+
+    private func dragHint(canPan: Bool, hasInsets: Bool) -> String {
+        switch (canPan, hasInsets) {
+        case (true, true): return "Drag an overlay to move it; drag elsewhere to pan the zoomed picture"
+        case (true, false): return "Drag to pan the zoomed picture"
+        case (false, true): return "Drag an overlay to move it"
+        case (false, false): return ""
+        }
+    }
+
     // MARK: Drag to pan
 
     /// A transparent surface over the video that turns drags into pan. Sits
-    /// under the chrome, so the badges and the bottom bar still take clicks.
+    /// under the inset handles and the chrome, so an inset takes its own drag
+    /// and the badges and the bottom bar still take clicks.
     private func panSurface(travel: CGSize) -> some View {
         let size = videoSize
         // Output pixels per preview point.
@@ -99,9 +152,14 @@ struct PreviewPanel: View {
         // the height is clamped) neither pan nor change the cursor.
         return Color.clear
             .contentShape(Rectangle())
-            .onHover { inside in
-                guard panAtDragStart == nil else { return }
-                (inside ? NSCursor.openHand : NSCursor.arrow).set()
+            .onHover { panHovering = $0 }
+            // A surface removed under the pointer — Pause or Be Right Back by
+            // hotkey, zoom back to 1× — gets neither `onHover(false)` nor the
+            // gesture's `onEnded`, and a stale input would pin the hand cursor.
+            .onDisappear {
+                panHovering = false
+                panDragging = false
+                panAtDragStart = nil
             }
             .gesture(
                 DragGesture(minimumDistance: 2)
@@ -109,7 +167,7 @@ struct PreviewPanel: View {
                         let start = panAtDragStart ?? (model.effects.camera.panX, model.effects.camera.panY)
                         if panAtDragStart == nil {
                             panAtDragStart = start
-                            NSCursor.closedHand.set()
+                            panDragging = true
                         }
                         // Dragging the picture right reveals more of the left,
                         // which is a lower `panX`; dragging it down reveals more
@@ -123,7 +181,7 @@ struct PreviewPanel: View {
                     }
                     .onEnded { _ in
                         panAtDragStart = nil
-                        NSCursor.openHand.set()
+                        panDragging = false
                     }
             )
             .frame(width: size.width, height: size.height)
@@ -167,6 +225,22 @@ struct PreviewPanel: View {
         }
     }
 
+    /// The preview-side half of "the state says so": a layer that is not
+    /// drawing is named here, and its row on Preview & Cameras explains how
+    /// to bring it back. The help names the cause: a layer stays disabled
+    /// after the main camera has moved on, and a 2.2 overlay that was
+    /// switched off migrates disabled, so "its camera is the main camera" is
+    /// only true while it is.
+    private var disabledLayerChips: some View {
+        ForEach(model.layers.filter { !$0.layer.enabled }) { resolved in
+            PillBadge(text: "Overlay \(resolved.index + 1) off", tone: .neutral, dot: true)
+                .help(
+                    model.mainCameraID == resolved.layer.cameraUniqueID
+                        ? "Its camera is the main camera. Choose Overlay on that camera's row to turn it back on."
+                        : "Turned off. Choose Overlay on its camera's row to turn it back on.")
+        }
+    }
+
     private var accessibilityValue: String {
         switch state {
         case .noCamera: return "no camera connected"
@@ -181,8 +255,9 @@ struct PreviewPanel: View {
 
     private var expandedChrome: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .top) {
+            HStack(alignment: .top, spacing: Theme.Spacing.s) {
                 badge
+                disabledLayerChips
                 Spacer()
                 if model.sinkState != .connected {
                     Button {
@@ -224,6 +299,9 @@ struct PreviewPanel: View {
         .frame(maxWidth: .infinity)
     }
 
+    /// The gradient behind the bar is decoration: it does not take hits, so a
+    /// drag that starts on an inset under the bar still moves the inset. The
+    /// controls and the camera name keep theirs.
     private var bottomBar: some View {
         HStack(spacing: Theme.Spacing.s) {
             Text(model.selectedCamera?.displayName ?? "No camera")
@@ -255,7 +333,9 @@ struct PreviewPanel: View {
         .padding(Theme.Spacing.m)
         .background(
             LinearGradient(
-                colors: [Color.black.opacity(0), Color.black.opacity(0.65)], startPoint: .top, endPoint: .bottom))
+                colors: [Color.black.opacity(0), Color.black.opacity(0.65)], startPoint: .top, endPoint: .bottom
+            )
+            .allowsHitTesting(false))
     }
 
     private func quickAction(

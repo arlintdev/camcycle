@@ -308,10 +308,20 @@ struct NameTag: Equatable, Codable, Sendable {
     }
 }
 
-// MARK: - Overlay camera
+// MARK: - Overlay layers
 
 enum Corner: String, Codable, CaseIterable, Sendable {
     case topLeading, topTrailing, bottomLeading, bottomTrailing
+
+    /// As the corner picker and diagnostics name it.
+    var title: String {
+        switch self {
+        case .topLeading: return "Top left"
+        case .topTrailing: return "Top right"
+        case .bottomLeading: return "Bottom left"
+        case .bottomTrailing: return "Bottom right"
+        }
+    }
 }
 
 struct OverlayBorder: Equatable, Codable, Sendable {
@@ -343,39 +353,138 @@ struct OverlayBorder: Equatable, Codable, Sendable {
     }
 }
 
-struct OverlayLayout: Equatable, Codable, Sendable {
+/// Where a layer's inset sits inside the safe rectangle.
+enum LayerPlacement: Equatable, Codable, Sendable {
+    /// Anchored to a corner with the scaled 24 px margin — the placement every
+    /// version before 2.3 had.
+    case corner(Corner)
+    /// The inset's centre, normalised to the safe rectangle and top-down:
+    /// (0, 0) is its top-left, (1, 1) its bottom-right. The preview, the arrow
+    /// keys and the user's mental picture are all top-down, so the one flip to
+    /// CoreImage's y-up space happens in `FrameGeometry` and nowhere else.
+    /// Clamped so the whole inset, margin included, stays inside.
+    case free(x: Double, y: Double)
+
+    /// Encoded flat — `{"kind":"corner","corner":"…"}` / `{"kind":"free","x":…,"y":…}`
+    /// — rather than Swift's synthesised nested form, so the shape is stable
+    /// and a missing or unknown kind degrades to the default corner instead of
+    /// failing the layer.
+    private enum CodingKeys: String, CodingKey {
+        case kind, corner, x, y
+    }
+
+    private static let cornerKind = "corner"
+    private static let freeKind = "free"
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? Self.cornerKind
+        switch kind {
+        case Self.freeKind:
+            self = .free(
+                x: try container.decodeIfPresent(Double.self, forKey: .x) ?? 0.5,
+                y: try container.decodeIfPresent(Double.self, forKey: .y) ?? 0.5)
+        default:
+            self = .corner(try container.decodeIfPresent(Corner.self, forKey: .corner) ?? .bottomTrailing)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .corner(let corner):
+            try container.encode(Self.cornerKind, forKey: .kind)
+            try container.encode(corner, forKey: .corner)
+        case .free(let x, let y):
+            try container.encode(Self.freeKind, forKey: .kind)
+            try container.encode(x, forKey: .x)
+            try container.encode(y, forKey: .y)
+        }
+    }
+}
+
+/// One picture-in-picture layer: a camera and how its inset looks. A layer is
+/// a camera's role, which is why the camera is required — a camera-less layer
+/// would occupy one of the three slots for nothing.
+struct OverlayLayer: Equatable, Codable, Sendable {
+    static let maximumCount = 3
     static let sizeRange: ClosedRange<Double> = 0.15...0.40
     static let cornerRadiusRange: ClosedRange<Double> = 0...24
 
-    var enabled = false
-    var cameraUniqueID: String?
-    var corner: Corner = .bottomTrailing
-    /// Inset width as a fraction of the safe area's width (the output width at Widescreen); the inset is always 16:9.
+    var cameraUniqueID: String
+    /// False only when the layer's camera is, or was, the main camera: the
+    /// layer keeps its place and its settings so nothing the user arranged by
+    /// hand moves by itself.
+    var enabled = true
+    var placement: LayerPlacement = .corner(.bottomTrailing)
+    /// Inset width as a fraction of the safe rectangle's width (the output
+    /// width at Widescreen); the inset is always 16:9.
     var sizeFraction: Double = 0.25
+    var rotation: Rotation = .degrees0
+    var isMirrored = false
     var cornerRadius: Double = 12
     var border = OverlayBorder()
 
-    init() {}
+    init(cameraUniqueID: String, placement: LayerPlacement = .corner(.bottomTrailing)) {
+        self.cameraUniqueID = cameraUniqueID
+        self.placement = placement
+    }
 
-    func clamped() -> OverlayLayout {
+    /// The framing the processor applies inside the inset: the layer's own
+    /// rotation and mirror at zoom 1, filled. A camera's main-role zoom and pan
+    /// describe a full-frame shot and do not translate to a 16:9 card.
+    var insetPreset: CameraPreset {
+        var preset = CameraPreset()
+        preset.rotation = rotation
+        preset.isMirrored = isMirrored
+        return preset
+    }
+
+    /// Everything but the camera and `enabled` at its default — drives "Reset layer".
+    var hasDefaultAppearance: Bool {
+        var reference = OverlayLayer(cameraUniqueID: cameraUniqueID)
+        reference.enabled = enabled
+        return self == reference
+    }
+
+    /// Clamps size, radius and border, and pulls a free centre inside the
+    /// travel rectangle so the inset stays within `safeArea`; a corner needs
+    /// no clamp because it is derived from the same rectangle.
+    func clamped(safeArea: CGRect, output: CGRect) -> OverlayLayer {
         var result = self
         result.sizeFraction = sizeFraction.clamped(to: Self.sizeRange)
         result.cornerRadius = cornerRadius.clamped(to: Self.cornerRadiusRange)
         result.border = border.clamped()
+        if case .free(let x, let y) = placement {
+            let center = FrameGeometry.clampedNormalizedCenter(
+                CGPoint(x: x, y: y), sizeFraction: result.sizeFraction, safeArea: safeArea, output: output)
+            result.placement = .free(x: Double(center.x), y: Double(center.y))
+        }
         return result
     }
 
+    /// The first corner, in the order a viewer expects a new inset to appear,
+    /// not already in `taken`; bottom-right when all four are.
+    static func defaultCorner(avoiding taken: Set<Corner>) -> Corner {
+        let preference: [Corner] = [.bottomTrailing, .bottomLeading, .topTrailing, .topLeading]
+        return preference.first { !taken.contains($0) } ?? .bottomTrailing
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case enabled, cameraUniqueID, corner, sizeFraction, cornerRadius, border
+        case cameraUniqueID, enabled, placement, sizeFraction, rotation, isMirrored, cornerRadius, border
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = OverlayLayout()
+        // Required: a layer without its camera is malformed, and the outer
+        // decode drops the layers rather than inventing one.
+        cameraUniqueID = try container.decode(String.self, forKey: .cameraUniqueID)
+        let defaults = OverlayLayer(cameraUniqueID: cameraUniqueID)
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? defaults.enabled
-        cameraUniqueID = try container.decodeIfPresent(String.self, forKey: .cameraUniqueID)
-        corner = try container.decodeIfPresent(Corner.self, forKey: .corner) ?? defaults.corner
+        placement = try container.decodeIfPresent(LayerPlacement.self, forKey: .placement) ?? defaults.placement
         sizeFraction = try container.decodeIfPresent(Double.self, forKey: .sizeFraction) ?? defaults.sizeFraction
+        rotation = try container.decodeIfPresent(Rotation.self, forKey: .rotation) ?? defaults.rotation
+        isMirrored = try container.decodeIfPresent(Bool.self, forKey: .isMirrored) ?? defaults.isMirrored
         cornerRadius = try container.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? defaults.cornerRadius
         border = try container.decodeIfPresent(OverlayBorder.self, forKey: .border) ?? defaults.border
     }
@@ -476,23 +585,40 @@ struct EffectSettings: Equatable, Codable, Sendable {
     var color = ColorAdjustments()
     var blur = BackgroundBlur()
     var nameTag = NameTag()
-    var overlay = OverlayLayout()
+    /// Up to three, composited in order — the last is on top.
+    var layers: [OverlayLayer] = []
     var beRightBack = BeRightBackCard()
+    /// Transient: true when `layers[0]` was just built from a 2.2 `overlay`.
+    /// The decoder cannot see the camera presets, so the model finishes that
+    /// migration — the inset's rotation and mirror — and clears this.
+    var migratedLegacyOverlay = false
+
+    /// The virtual camera's frame, for clamping placements without CoreImage.
+    static let outputRect = CGRect(
+        x: 0, y: 0, width: CGFloat(CamCycleConstants.frameWidth), height: CGFloat(CamCycleConstants.frameHeight))
 
     init() {}
 
+    /// Because this sees `framing.safeArea`, changing the safe area re-clamps
+    /// every free centre in the same write, so an inset can never be left
+    /// outside the new rectangle.
     func clamped() -> EffectSettings {
         var result = self
         result.camera = camera.clamped()
         result.color = color.clamped()
         result.blur = blur.clamped()
-        result.overlay = overlay.clamped()
+        let safeArea = framing.safeArea.rect(in: Self.outputRect)
+        result.layers = layers.prefix(OverlayLayer.maximumCount).map {
+            $0.clamped(safeArea: safeArea, output: Self.outputRect)
+        }
         result.beRightBack = beRightBack.clamped()
         return result
     }
 
     private enum CodingKeys: String, CodingKey {
-        case framing, color, blur, nameTag, overlay, beRightBack
+        case framing, color, blur, nameTag, layers, beRightBack
+        /// Decode-only: the single overlay every version before 2.3 stored.
+        case overlay
     }
 
     init(from decoder: Decoder) throws {
@@ -503,9 +629,64 @@ struct EffectSettings: Equatable, Codable, Sendable {
         color = try container.decodeIfPresent(ColorAdjustments.self, forKey: .color) ?? defaults.color
         blur = try container.decodeIfPresent(BackgroundBlur.self, forKey: .blur) ?? defaults.blur
         nameTag = try container.decodeIfPresent(NameTag.self, forKey: .nameTag) ?? defaults.nameTag
-        overlay = try container.decodeIfPresent(OverlayLayout.self, forKey: .overlay) ?? defaults.overlay
+        // `try?` here, unlike the other fields: one malformed layer must not
+        // discard the rest of the blob, only the layers.
+        if let decoded = try? container.decodeIfPresent([OverlayLayer].self, forKey: .layers) {
+            layers = Array(decoded.prefix(OverlayLayer.maximumCount))
+        } else if let legacy = try container.decodeIfPresent(LegacyOverlayLayout.self, forKey: .overlay),
+            let cameraUniqueID = legacy.cameraUniqueID
+        {
+            // A 2.2 overlay becomes the first layer. Its rotation and mirror
+            // lived in the overlay camera's preset, which only the model can
+            // reach, so they are filled in there.
+            var layer = OverlayLayer(cameraUniqueID: cameraUniqueID, placement: .corner(legacy.corner))
+            layer.enabled = legacy.enabled
+            layer.sizeFraction = legacy.sizeFraction
+            layer.cornerRadius = legacy.cornerRadius
+            layer.border = legacy.border
+            layers = [layer]
+            migratedLegacyOverlay = true
+        } else {
+            layers = []
+        }
         beRightBack =
             try container.decodeIfPresent(BeRightBackCard.self, forKey: .beRightBack) ?? defaults.beRightBack
+    }
+
+    /// By hand so `.overlay` is never written: a 2.3 blob carries `layers` only.
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(framing, forKey: .framing)
+        try container.encode(color, forKey: .color)
+        try container.encode(blur, forKey: .blur)
+        try container.encode(nameTag, forKey: .nameTag)
+        try container.encode(layers, forKey: .layers)
+        try container.encode(beRightBack, forKey: .beRightBack)
+    }
+}
+
+/// The 2.0–2.2 `overlay` value, read once to migrate it into `layers[0]` and
+/// never written again.
+private struct LegacyOverlayLayout: Decodable {
+    var enabled = false
+    var cameraUniqueID: String?
+    var corner: Corner = .bottomTrailing
+    var sizeFraction: Double = 0.25
+    var cornerRadius: Double = 12
+    var border = OverlayBorder()
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, cameraUniqueID, corner, sizeFraction, cornerRadius, border
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled
+        cameraUniqueID = try container.decodeIfPresent(String.self, forKey: .cameraUniqueID)
+        corner = try container.decodeIfPresent(Corner.self, forKey: .corner) ?? corner
+        sizeFraction = try container.decodeIfPresent(Double.self, forKey: .sizeFraction) ?? sizeFraction
+        cornerRadius = try container.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? cornerRadius
+        border = try container.decodeIfPresent(OverlayBorder.self, forKey: .border) ?? border
     }
 }
 
