@@ -1,25 +1,26 @@
 import AppKit
-import AVFoundation
 import SwiftUI
 
-/// One camera on the shot page: its role, its badges, and — opened — the
-/// controls that shape what it contributes to the frame.
+/// One source on the shot page — a camera, a display or a picked window —
+/// its role, its badges, and, opened, the controls that shape what it
+/// contributes to the frame.
 ///
-/// The row is the unit because a camera holds one role: the main picture's
-/// framing and an overlay's placement are both "how this camera looks", so
-/// both live under the camera rather than on separate pages. One row is open
+/// The row is the unit because a source holds one role: the main picture's
+/// framing and an overlay's placement are both "how this source looks", so
+/// both live under the source rather than on separate pages. One row is open
 /// at a time — the open one is a single ID in `WindowState`, remembered
 /// across launches — so the page never grows past what the user is working
 /// on. Every control writes through the model's intents, which clamp and
-/// enforce the role rules, so the row knows nothing about them.
-struct CameraCard: View {
+/// enforce the role rules, so the row knows nothing about them, nor about
+/// which kind of feed is behind the source.
+struct SourceCard: View {
 
     @Environment(\.palette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ObservedObject var model: AppModel
     @ObservedObject var windowState: WindowState
-    let device: AVCaptureDevice
+    let source: Source
     /// 1-based catalog position, for the `⌃⌘n` chip.
     let position: Int
 
@@ -30,10 +31,16 @@ struct CameraCard: View {
     private static let nudgeStep = 0.01
     private static let largeNudgeStep = 0.05
 
-    private var isMain: Bool { model.isSelected(device) }
-    private var roleChoice: RoleChoice { model.roleChoice(of: device) }
+    private var isMain: Bool { model.isSelected(source) }
+    private var roleChoice: RoleChoice { model.roleChoice(of: source) }
+    /// A window or app the user chose, as opposed to a camera or display the
+    /// system lists: the one kind of source that can be forgotten.
+    private var isPicked: Bool { source.screen?.isDisplay == false }
 
-    private var layerIndex: Int? { model.layerIndex(for: device) }
+    /// The one sentence the unavailable row already uses for the same act.
+    static let removeSourceHelp = "Forget this window or app. Its framing is forgotten too."
+
+    private var layerIndex: Int? { model.layerIndex(for: source) }
 
     private var layer: OverlayLayer? {
         guard let index = layerIndex, model.effects.layers.indices.contains(index) else { return nil }
@@ -48,7 +55,7 @@ struct CameraCard: View {
     }
 
     /// The slot a layer holds without drawing. Read from the layer rather
-    /// than the role, because the main camera's role is *main* even while it
+    /// than the role, because the main source's role is *main* even while it
     /// still owns a (disabled) layer, and that row must say so too.
     private var disabledLayerIndex: Int? {
         guard let index = layerIndex, layer?.enabled == false else { return nil }
@@ -57,8 +64,8 @@ struct CameraCard: View {
 
     /// Main and enabled overlays have something to frame; an *Off* row does not.
     private var canExpand: Bool { isMain || activeLayerIndex != nil }
-    private var isExpanded: Bool { canExpand && windowState.expandedCameraID == device.uniqueID }
-    private var hasCustomFraming: Bool { model.presets[device.uniqueID] != nil }
+    private var isExpanded: Bool { canExpand && windowState.expandedSourceID == source.id.rawValue }
+    private var hasCustomFraming: Bool { model.presets[source.id.rawValue] != nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -68,6 +75,7 @@ struct CameraCard: View {
                     .padding(.leading, Self.noteInset)
                     .padding(.bottom, Theme.Spacing.s)
             }
+            screenStatusNote
             if isExpanded {
                 expandedArea
                     .transition(.opacity)
@@ -80,12 +88,18 @@ struct CameraCard: View {
             in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
         .onHover { hovering = $0 }
         .animation(Theme.motion(reduce: reduceMotion), value: hovering)
-        .animation(Theme.motion(reduce: reduceMotion), value: windowState.expandedCameraID)
+        .animation(Theme.motion(reduce: reduceMotion), value: windowState.expandedSourceID)
+        .modifier(
+            PickedSourceMenu(
+                isPicked: isPicked,
+                chooseAgain: { model.rechooseSource(source.id) },
+                remove: { model.removeScreenSource(source.id) }))
     }
 
-    /// Lines up notes and the expanded controls with the camera name, past the
-    /// chevron and the type glyph.
-    private static let noteInset: CGFloat = 16 + 20 + Theme.Spacing.m * 2
+    /// Lines up notes and the expanded controls with the source name, past
+    /// the chevron and the type glyph. The picker row borrows it so its note
+    /// sits under its own text the same way.
+    static let noteInset: CGFloat = 16 + 20 + Theme.Spacing.m * 2
 
     private var rowBackground: Color {
         if isMain { return palette.selected.opacity(0.7) }
@@ -117,9 +131,19 @@ struct CameraCard: View {
                 .toggleStyle(.checkbox)
                 .font(Theme.Typography.secondary)
                 .foregroundStyle(palette.textSecondary)
+                .help(source.isScreen ? "Screens stay out of the rotation until you tick this." : "")
+
+            // A picked source doing nothing is where "forget this window"
+            // is wanted, and an *Off* row has no reorder controls, so the
+            // header has the room. Every role has it in the context menu.
+            if isPicked, roleChoice == .off {
+                IconButton(symbol: "trash", label: "Remove source", help: Self.removeSourceHelp, size: 24) {
+                    model.removeScreenSource(source.id)
+                }
+            }
 
             Group {
-                if position > 0, let shortcut = model.shortcutLabel(forCameraAt: position) {
+                if position > 0, let shortcut = model.shortcutLabel(forSourceAt: position) {
                     KbdChip(shortcut)
                 } else {
                     Color.clear.frame(width: 1, height: 1)
@@ -134,7 +158,7 @@ struct CameraCard: View {
     @ViewBuilder private var headerButton: some View {
         if canExpand {
             Button {
-                windowState.expandedCameraID = isExpanded ? nil : device.uniqueID
+                windowState.expandedSourceID = isExpanded ? nil : source.id.rawValue
             } label: {
                 headerLabel
             }
@@ -159,12 +183,12 @@ struct CameraCard: View {
                 .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 .frame(width: 16)
                 .opacity(canExpand ? 1 : 0)
-            Image(systemName: typeSymbol)
+            Image(systemName: source.symbolName)
                 .font(.system(size: 14))
                 .foregroundStyle(palette.textMuted)
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: 2) {
-                Text(device.displayName)
+                Text(source.displayName)
                     .font(Theme.Typography.body.weight(isMain ? .semibold : .regular))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
@@ -188,21 +212,48 @@ struct CameraCard: View {
     }
 
     /// The row's one sentence on why its layer is not showing, and the way
-    /// to give the slot up. The main camera's row explains the conflict; an
+    /// to give the slot up. The main source's row explains the conflict; an
     /// *Off* row that still holds a layer says how to get it back. *Remove*
     /// is offered on both because the main row's *Off* chip is disabled —
-    /// there is always a main camera — so without it a parked slot could only
-    /// be freed by making yet another camera main first.
+    /// there is always a main source — so without it a parked slot could only
+    /// be freed by making yet another source main first.
     private func disabledLayerNote(index: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.m) {
             Footnote(
                 isMain
-                    ? "Overlay \(index + 1) is off while this is the main camera."
+                    ? "Overlay \(index + 1) is off while this is the main source."
                     : "Overlay \(index + 1) is off — choose Overlay to turn it back on.")
             Button("Remove overlay \(index + 1)") { model.removeLayer(at: index) }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .help("Free this overlay slot. Its placement and appearance are forgotten.")
+        }
+    }
+
+    /// Why a screen that holds a role is not on the air, always visible
+    /// rather than tucked in the expanded controls, because the permission
+    /// and the stream state are what the user has to act on. The permission
+    /// comes first with its deep link; a stopped or slow stream is named
+    /// after it. Nothing while the stream runs, or for a camera, whose "not
+    /// delivering" pill stays with its frame age in the overlay controls.
+    @ViewBuilder private var screenStatusNote: some View {
+        if source.isScreen, let slot = model.feedSlot(for: source) {
+            if let note = model.availabilityNote(for: source) {
+                HStack(spacing: Theme.Spacing.m) {
+                    PillBadge(text: note, tone: .warning, dot: true)
+                    if model.screenRecordingAccess != .granted {
+                        Button("Open Privacy Settings…") { SystemSettingsPane.openScreenRecordingPrivacy() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+                .padding(.leading, Self.noteInset)
+                .padding(.bottom, Theme.Spacing.s)
+            } else if let state = model.screenFeedDescription(for: slot) {
+                PillBadge(text: state, tone: .warning, dot: true)
+                    .padding(.leading, Self.noteInset)
+                    .padding(.bottom, Theme.Spacing.s)
+            }
         }
     }
 
@@ -222,9 +273,9 @@ struct CameraCard: View {
     }
 
     private func roleChip(_ choice: RoleChoice, _ title: String) -> some View {
-        let reason = model.roleUnavailableReason(choice, for: device)
+        let reason = model.roleUnavailableReason(choice, for: source)
         return ChoiceChip(title: title, isSelected: roleChoice == choice) {
-            model.setRole(choice, for: device)
+            model.setRole(choice, for: source)
         }
         .disabled(reason != nil)
         .opacity(reason == nil ? 1 : 0.45)
@@ -263,8 +314,10 @@ struct CameraCard: View {
         .padding(.leading, Self.noteInset)
     }
 
-    /// The main camera's framing — remembered per camera and restored when
-    /// it is selected again.
+    /// The main source's framing — remembered per source and restored when
+    /// it is selected again. A screen is framed by the same preset: zoom and
+    /// pan on a shared display are exactly "the part of the screen that
+    /// matters".
     private var mainControls: some View {
         let camera = model.effects.camera
         let travel = model.panTravel
@@ -272,10 +325,10 @@ struct CameraCard: View {
         let canPanY = travel.height > 0.5
         return VStack(alignment: .leading, spacing: Theme.Spacing.m) {
             controlsTitle(
-                "Framing — saved for this camera",
-                detail: "Zoom, pan, rotation and mirror come back whenever this camera is the main camera."
+                "Framing — saved for this source",
+                detail: "Zoom, pan, rotation and mirror come back whenever this is the main source."
             ) {
-                Button("Reset this camera") { model.resetCameraPreset() }
+                Button("Reset this source") { model.resetCameraPreset() }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(camera == model.initialPreset)
@@ -291,7 +344,7 @@ struct CameraCard: View {
                 isEnabled: canPanY, format: ValueFormat.signedPercent, spoken: ValueFormat.spokenSignedPercent)
             Footnote(canPanX || canPanY ? "You can also drag the preview to pan." : "Zoom in to pan.")
             RowDivider()
-            SettingRow("Rotation", detail: "For a camera mounted on its side or upside down.") {
+            SettingRow("Rotation", detail: rotationDetail) {
                 rotationPicker(model.effectsBinding(\.camera.rotation))
             }
             if camera.rotation.isSideways {
@@ -312,6 +365,9 @@ struct CameraCard: View {
                 Toggle("Mirror image", isOn: Binding(get: { model.isMirrored }, set: { model.setMirror($0) }))
                     .toggleStyle(.switch)
                     .labelsHidden()
+            }
+            if source.isScreen {
+                showCursorRow
             }
         }
     }
@@ -339,13 +395,16 @@ struct CameraCard: View {
                 title: "Size", value: model.layerBinding(\.sizeFraction, at: index), range: OverlayLayer.sizeRange,
                 step: 0.01, defaultValue: 0.25, format: ValueFormat.percent,
                 spoken: { "\(Int(($0 * 100).rounded())) percent of the width" })
-            SettingRow("Rotation", detail: "For a camera mounted on its side or upside down.") {
+            SettingRow("Rotation", detail: rotationDetail) {
                 rotationPicker(model.layerBinding(\.rotation, at: index))
             }
             SettingRow("Mirror image", detail: "Flip left and right, the way a mirror does.") {
                 Toggle("Mirror image", isOn: model.layerBinding(\.isMirrored, at: index))
                     .toggleStyle(.switch)
                     .labelsHidden()
+            }
+            if source.isScreen {
+                showCursorRow
             }
             RowDivider()
             ValueSlider(
@@ -364,9 +423,21 @@ struct CameraCard: View {
                     .labelsHidden()
                     .disabled(!layer.border.enabled)
             }
-            if model.layerNotDelivering(at: index) {
+            // A screen's stream state is on the header note; a camera's frame
+            // age has no other home.
+            if !source.isScreen, model.layerNotDelivering(at: index) {
                 PillBadge(text: "Not delivering video", tone: .warning, dot: true)
             }
+        }
+    }
+
+    /// Whether the pointer is drawn into a shared screen. Persisted per
+    /// source and applied to the running stream without restarting it.
+    private var showCursorRow: some View {
+        SettingRow("Show cursor", detail: "Draw the pointer into the picture.") {
+            Toggle("Show cursor", isOn: showsCursorBinding)
+                .toggleStyle(.switch)
+                .labelsHidden()
         }
     }
 
@@ -456,8 +527,16 @@ struct CameraCard: View {
 
     private var rotationBinding: Binding<Bool> {
         Binding(
-            get: { model.isInRotation(device) },
-            set: { model.setRotation($0, for: device) })
+            get: { model.isInRotation(source) },
+            set: { model.setRotation($0, for: source) })
+    }
+
+    /// Reads the listed record, which the catalog republishes on every
+    /// change, so the switch follows the stored value rather than a copy.
+    private var showsCursorBinding: Binding<Bool> {
+        Binding(
+            get: { source.screen?.showsCursor ?? true },
+            set: { model.setShowsCursor($0, for: source) })
     }
 
     private func borderColorBinding(index: Int) -> Binding<Color> {
@@ -478,19 +557,19 @@ struct CameraCard: View {
             })
     }
 
-    private var typeSymbol: String {
-        switch device.deviceType {
-        case .builtInWideAngleCamera: return "laptopcomputer"
-        case .continuityCamera: return "iphone"
-        case .deskViewCamera: return "iphone.landscape"
-        case .external: return "web.camera"
-        default: return "video"
-        }
+    /// A camera is turned because of how it is mounted; a screen because of
+    /// how the picture should sit in the frame.
+    private var rotationDetail: String {
+        source.isScreen ? "Turn the picture in 90° steps." : "For a camera mounted on its side or upside down."
     }
 
+    /// "Camera 2, Desk View, main source" — the position is the `⌃⌘n` digit,
+    /// which is how VoiceOver users address a camera; a screen is named by
+    /// its kind, whose own name already carries its number.
     private var accessibilityLabel: String {
-        var parts = ["Camera \(position), \(device.displayName)"]
-        if isMain { parts.append("main camera") }
+        let kind = source.isScreen ? source.kindDescription : "\(source.kindDescription) \(position)"
+        var parts = ["\(kind), \(source.displayName)"]
+        if isMain { parts.append("main source") }
         if let index = layerIndex, let layer {
             parts.append("overlay \(index + 1)\(layer.enabled ? "" : " off")")
         }
@@ -500,7 +579,7 @@ struct CameraCard: View {
 
 /// The small square that numbers a layer: filled in the accent while the
 /// layer draws, muted and marked "off" while it is disabled — on the main
-/// camera's row as much as on an *Off* row that still holds the slot.
+/// source's row as much as on an *Off* row that still holds the slot.
 private struct LayerBadge: View {
     @Environment(\.palette) private var palette
 
@@ -521,6 +600,28 @@ private struct LayerBadge: View {
                     .font(Theme.Typography.caption.weight(.semibold))
                     .foregroundStyle(palette.textMuted)
             }
+        }
+    }
+}
+
+/// The context menu of a picked window or app — *Choose again…* and *Remove
+/// source*, in every role — attached only where it applies, so a camera or
+/// display row offers no empty menu. Without it a picked source that is still
+/// running could be forgotten only by quitting its app first, since the
+/// unavailable row is the only other place that removes one.
+private struct PickedSourceMenu: ViewModifier {
+    let isPicked: Bool
+    let chooseAgain: () -> Void
+    let remove: () -> Void
+
+    func body(content: Content) -> some View {
+        if isPicked {
+            content.contextMenu {
+                Button("Choose again…", action: chooseAgain)
+                Button("Remove source", action: remove)
+            }
+        } else {
+            content
         }
     }
 }

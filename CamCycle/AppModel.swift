@@ -4,11 +4,11 @@ import Combine
 import Foundation
 import ServiceManagement
 
-/// The one role a camera holds: the main picture, one overlay layer, or none.
-enum CameraRole: Equatable {
+/// The one role a source holds: the main picture, one overlay layer, or none.
+enum SourceRole: Equatable {
     case main
     /// `index` is the position in `effects.layers` / `AppModel.layers`;
-    /// `enabled` is false while the layer's camera is the main camera.
+    /// `enabled` is false while the layer's source is the main source.
     case overlay(index: Int, enabled: Bool)
     case none
 }
@@ -18,20 +18,19 @@ enum RoleChoice: CaseIterable {
     case main, overlay, off
 }
 
-/// A layer with its camera resolved against the catalog; a nil device means
-/// the camera is not connected right now. Identified by the camera because
-/// the role rules make it unique and it survives a reorder, so a move
-/// animates the right row.
+/// A layer with its source resolved against the catalog. A nil source is
+/// one the catalog does not list — a camera unplugged, a display
+/// disconnected; a listed source that is not available is a picked window
+/// or app that cannot be found. Both read as "not delivering" to the feeds
+/// and as an unavailable row to the UI. Identified by the source because the
+/// role rules make it unique and it survives a reorder, so a move animates
+/// the right row.
 struct ResolvedLayer: Identifiable, Equatable {
     let index: Int
     let layer: OverlayLayer
-    let device: AVCaptureDevice?
+    let source: Source?
 
-    var id: String { layer.cameraUniqueID }
-
-    static func == (lhs: ResolvedLayer, rhs: ResolvedLayer) -> Bool {
-        lhs.index == rhs.index && lhs.layer == rhs.layer && lhs.device?.uniqueID == rhs.device?.uniqueID
-    }
+    var id: String { layer.sourceID.rawValue }
 }
 
 /// The one object every piece of UI reads from and every action goes through.
@@ -43,8 +42,9 @@ struct ResolvedLayer: Identifiable, Equatable {
 /// wired below is delivered on main.
 ///
 /// Effects, presets, Be Right Back and preview intents live in
-/// `AppModel+Effects.swift`, camera roles and overlay layers in
-/// `AppModel+Layers.swift`, shortcut recording and rebinding in
+/// `AppModel+Effects.swift`, source roles and overlay layers in
+/// `AppModel+Layers.swift`, screen sources, the picker and Screen Recording
+/// in `AppModel+Screens.swift`, shortcut recording and rebinding in
 /// `AppModel+Shortcuts.swift`; the state they write is declared here.
 final class AppModel: ObservableObject {
 
@@ -74,9 +74,11 @@ final class AppModel: ObservableObject {
 
     // MARK: Published state
 
-    @Published private(set) var cameras: [AVCaptureDevice] = []
-    @Published private(set) var selectedCamera: AVCaptureDevice?
+    @Published private(set) var sources: [Source] = []
+    @Published private(set) var selectedSource: Source?
     @Published private(set) var excludedFromRotation: Set<String> = []
+    @Published private(set) var screensInRotation: Set<String> = []
+    @Published private(set) var screenRecordingAccess: ScreenRecordingAccess
     @Published private(set) var sinkState: VirtualCameraSink.State = .notFound
     @Published private(set) var extensionStatus: ExtensionStatusMonitor.Status = .unknown(nil)
     /// Why the last install or removal failed; cleared when the next one starts.
@@ -102,7 +104,7 @@ final class AppModel: ObservableObject {
     @Published var isMirrored: Bool
     /// `effects.beRightBack.active`.
     @Published var isBeRightBack = false
-    /// `effects.layers` in order, each with its camera resolved.
+    /// `effects.layers` in order, each with its source resolved.
     @Published var layers: [ResolvedLayer] = []
     @Published var beRightBackImage: CGImage?
     /// The stored image could not be read at launch; the card shows the
@@ -114,6 +116,14 @@ final class AppModel: ObservableObject {
     @Published var isPreviewActive = false
     @Published var startHidden: Bool
     @Published var followsSystemAppearance: Bool
+
+    // Written only by `AppModel+Screens.swift` and the engine's state callback.
+
+    /// Per feed slot, the screen feed's state; absent while the slot runs a
+    /// camera or nothing.
+    @Published var screenFeedStates: [FeedSlot: ScreenSourceFeed.State] = [:]
+    /// The last picker failure, for the picker row; cleared on the next attempt.
+    @Published var sourcePickerError: String?
 
     // Written only by the intents in `AppModel+Shortcuts.swift`.
 
@@ -134,21 +144,33 @@ final class AppModel: ObservableObject {
 
     // MARK: Components
 
-    let catalog = CameraCatalog()
+    let catalog = SourceCatalog()
     let sink = VirtualCameraSink()
     let capture: CaptureEngine
     let effectsStore = EffectSettingsStore()
     private let extensionManager = SystemExtensionManager()
     private let extensionMonitor: ExtensionStatusMonitor
+    /// The system's window and application picker; created on first use.
+    lazy var sourcePicker = ScreenSourcePicker()
 
-    /// Per-camera framing keyed by `AVCaptureDevice.uniqueID`; a camera is
-    /// present only once the user has changed something for it.
+    /// Per-source framing keyed by `SourceID.rawValue` — a camera's bare
+    /// unique ID, as 2.3 wrote it; a source is present only once the user
+    /// has changed something for it.
     var presets: [String: CameraPreset]
-    /// The camera the composed preset belongs to; the one camera whose layer
+    /// The source the composed preset belongs to; the one source whose layer
     /// the role rules keep disabled.
-    var mainCameraID: String?
-    /// The device each overlay slot was last given, to avoid reopening it.
-    var overlayFeedDeviceIDs: [String?] = Array(repeating: nil, count: OverlayLayer.maximumCount)
+    var mainSourceID: SourceID?
+    /// `FeedTarget.identity` of what each overlay slot was last given, to
+    /// avoid reopening it.
+    var overlayFeedIdentities: [String?] = Array(repeating: nil, count: OverlayLayer.maximumCount)
+    /// The same for the main slot.
+    var mainFeedIdentity: String?
+    /// What the open picker is for: the role its choice gets, and the picked
+    /// source it replaces when the user chose again. Nil when it is closed.
+    var pendingPick: (role: RoleChoice?, replacing: SourceID?)?
+    /// When each screen feed entered `.starting`, so a start that never
+    /// finishes is reported after a moment rather than never.
+    var screenFeedStartingSince: [FeedSlot: Date] = [:]
     var statsTimer: Timer?
     var slowBlurSamples = 0
 
@@ -177,22 +199,23 @@ final class AppModel: ObservableObject {
         capture = CaptureEngine(sink: sink)
         extensionMonitor = ExtensionStatusMonitor(manager: extensionManager)
         cameraAuthorization = AVCaptureDevice.authorizationStatus(for: .video)
+        screenRecordingAccess = catalog.screenRecordingAccess
         startHidden = defaults.bool(forKey: Self.startHiddenDefaultsKey)
         followsSystemAppearance = defaults.bool(forKey: Self.followsSystemAppearanceDefaultsKey)
         shortcuts = HotKeyManager.bindings.current
 
         // Compose the first snapshot before anything runs, so the first frame
-        // from the restored camera already has that camera's framing.
+        // from the restored source already has that source's framing.
         let loadedPresets = effectsStore.loadPresets()
         presets = loadedPresets
         var composed = effectsStore.loadGlobal()
         composed.beRightBack.hasImage = effectsStore.loadBookmark() != nil
-        let selectedID = catalog.selected?.uniqueID
+        let selectedID = catalog.selected?.id
         let defaultPreset = CameraPreset.initial(legacyMirror: effectsStore.legacyMirrorDefault)
-        composed.camera = selectedID.flatMap { loadedPresets[$0] } ?? defaultPreset
+        composed.camera = selectedID.flatMap { loadedPresets[$0.rawValue] } ?? defaultPreset
         if composed.migratedLegacyOverlay {
             composed.migratedLegacyOverlay = false
-            if let overlayID = composed.layers.first?.cameraUniqueID {
+            if let overlayID = composed.layers.first?.sourceID.rawValue {
                 // 2.2 framed its inset with the overlay camera's preset, so a
                 // Desk View the user had turned upside down or mirrored
                 // rendered that way. Rotation and mirror carry over one to one
@@ -206,25 +229,30 @@ final class AppModel: ObservableObject {
             }
         }
         // The static form: `self` is not usable yet, and the rules need only
-        // the main camera's ID.
-        Self.enforceRoles(&composed, mainCameraID: selectedID)
+        // the main source's ID.
+        Self.enforceRoles(&composed, mainSourceID: selectedID)
         effects = composed
         isMirrored = composed.camera.isMirrored
-        mainCameraID = selectedID
+        mainSourceID = selectedID
 
         HotKeyManager.bindings.$current.assign(to: &$shortcuts)
-        catalog.$cameras.assign(to: &$cameras)
-        catalog.$selected.assign(to: &$selectedCamera)
+        catalog.$sources.assign(to: &$sources)
+        catalog.$selected.assign(to: &$selectedSource)
         catalog.$excludedFromRotation.assign(to: &$excludedFromRotation)
-        catalog.onSelectionChange = { [weak self] device in self?.mainCameraChanged(to: device) }
-        // The main camera unplugging should not land on an overlay's camera
+        catalog.$screensInRotation.assign(to: &$screensInRotation)
+        catalog.$screenRecordingAccess.assign(to: &$screenRecordingAccess)
+        catalog.onSelectionChange = { [weak self] source in self?.mainSourceChanged(to: source) }
+        // The main source going away should not land on an overlay's camera
         // while a camera with no role is there to take over.
         catalog.fallbackSkipping = { [weak self] in self?.overlaySkipSet ?? [] }
-        // A camera coming or going may be a layer's camera.
-        catalog.$cameras
+        // A source coming, going or becoming available may be a layer's; a
+        // fresh shareable-content fetch is what lets a display feed start.
+        catalog.$sources
             .dropFirst()
-            .sink { [weak self] _ in self?.syncOverlayFeeds() }
+            .sink { [weak self] _ in self?.syncSourceFeeds() }
             .store(in: &cancellables)
+        catalog.onShareableContentChange = { [weak self] in self?.syncSourceFeeds() }
+        capture.onScreenFeedStateChange = { [weak self] slot, state in self?.screenFeedStateChanged(state, at: slot) }
 
         sink.onStateChange = { [weak self] state in
             self?.sinkState = state
@@ -260,7 +288,7 @@ final class AppModel: ObservableObject {
         autoSwitchInterval = autoSwitcher.interval
 
         capture.apply(effects)
-        syncOverlayFeeds()
+        syncSourceFeeds()
     }
 
     deinit {
@@ -287,8 +315,7 @@ final class AppModel: ObservableObject {
             self.cameraAuthorization = AVCaptureDevice.authorizationStatus(for: .video)
             if granted {
                 self.catalog.refresh()
-                self.capture.use(self.catalog.selected)
-                self.syncOverlayFeeds()
+                self.syncSourceFeeds()
             }
         }
 
@@ -310,38 +337,55 @@ final class AppModel: ObservableObject {
         effectsStore.flush()
     }
 
-    /// Re-reads everything that lives outside the process.
+    /// Re-reads everything that lives outside the process. Coming back from
+    /// another app is also the moment a picked window may have appeared, and
+    /// the moment a Screen Recording grant made in System Settings shows.
     func refreshEnvironment() {
         let authorization = AVCaptureDevice.authorizationStatus(for: .video)
         if authorization != cameraAuthorization {
             cameraAuthorization = authorization
             if authorization == .authorized {
                 catalog.refresh()
-                capture.use(catalog.selected)
-                syncOverlayFeeds()
+                syncSourceFeeds()
             }
         }
+        let screenAccess = catalog.screenRecordingAccess
+        catalog.refreshScreenRecordingAccess()
+        if screenAccess != catalog.screenRecordingAccess {
+            syncSourceFeeds()
+        }
+        catalog.refreshShareableContent()
         hasAccessibilityPermission = GameModeHotKeys.hasAccessibilityPermission
         isOpenAtLoginEnabled = SMAppService.mainApp.status == .enabled
         extensionMonitor.refresh()
     }
 
-    // MARK: Cameras
+    // MARK: Sources
 
-    func selectCamera(_ device: AVCaptureDevice) {
+    /// Making a screen main asks for Screen Recording first; the selection
+    /// stands either way, and its feed starts when access arrives. Selecting
+    /// the main source again restarts its stream if the user had stopped it
+    /// from the menu bar. A picked window or app that cannot be found is
+    /// refused here, before anything else moves — the hotkeys and menus
+    /// reach this too, and a dead position must not resume from Pause or
+    /// stop the rotation for a source with no picture.
+    func selectSource(_ source: Source) {
+        guard source.isAvailable else { return }
+        if isSelected(source), restartScreenFeedIfUserStopped(source) { return }
+        if source.isScreen { ensureScreenRecordingAccess() }
         prepareForExplicitChoice()
-        catalog.select(device)
+        catalog.select(source)
     }
 
     /// 1-based, matching the `⌃⌘1` … `⌃⌘9` shortcuts and the menu order.
-    func selectCamera(at position: Int) {
-        prepareForExplicitChoice()
-        catalog.select(index: position)
+    func selectSource(at position: Int) {
+        guard sources.indices.contains(position - 1) else { return }
+        selectSource(sources[position - 1])
     }
 
     /// An explicit choice should stick, not be overwritten a moment later by
-    /// the rotation. Choosing a camera while paused means you want that
-    /// camera, so it also resumes — without bringing a suspended rotation back.
+    /// the rotation. Choosing a source while paused means you want that
+    /// source, so it also resumes — without bringing a suspended rotation back.
     private func prepareForExplicitChoice() {
         // Cleared first so resuming does not restart the rotation only for it
         // to be stopped again a line later.
@@ -350,24 +394,30 @@ final class AppModel: ObservableObject {
         if autoSwitcher.isRunning { autoSwitcher.stop() }
     }
 
-    /// Skips every enabled overlay's camera: landing on one would only turn
-    /// that overlay off.
+    /// Skips every enabled overlay's source: landing on one would only turn
+    /// that overlay off. Screens outside the rotation are skipped too.
     func cycle() {
         catalog.selectNext(skipping: overlaySkipSet)
     }
 
-    func isSelected(_ device: AVCaptureDevice) -> Bool {
-        device.uniqueID == selectedCamera?.uniqueID
+    func isSelected(_ source: Source) -> Bool {
+        source.id == selectedSource?.id
     }
 
     // MARK: Rotation membership
 
-    func isInRotation(_ device: AVCaptureDevice) -> Bool {
-        catalog.isInRotation(device)
+    func isInRotation(_ source: Source) -> Bool {
+        catalog.isInRotation(source)
     }
 
-    func setRotation(_ included: Bool, for device: AVCaptureDevice) {
-        catalog.setRotation(included, for: device)
+    /// Ticking a screen into the rotation asks for Screen Recording at that
+    /// moment, like giving it a role does: the timer must never be the first
+    /// thing to discover the permission is missing. Until it is granted the
+    /// catalog keeps the screen out of the rotation and the cycle, so the
+    /// tick stands and takes effect when access arrives.
+    func setRotation(_ included: Bool, for source: Source) {
+        if included, source.isScreen { ensureScreenRecordingAccess() }
+        catalog.setRotation(included, for: source)
     }
 
     // MARK: Auto-switch
@@ -427,7 +477,7 @@ final class AppModel: ObservableObject {
     private func perform(_ action: ShortcutAction) {
         switch action {
         case .selectCamera(let position):
-            selectCamera(at: position)
+            selectSource(at: position)
         case .cycleNext:
             cycle()
         case .toggleAutoSwitch:
@@ -589,10 +639,10 @@ final class AppModel: ObservableObject {
         switch sinkState {
         case .connected:
             if isBeRightBack {
-                return isPaused ? "Be Right Back — no camera in use" : "Be Right Back — sending your card"
+                return isPaused ? "Be Right Back — no source in use" : "Be Right Back — sending your card"
             }
-            if isPaused { return "Paused — no camera in use" }
-            return "Feeding “CamCycle” from \(selectedCamera?.displayName ?? "no camera")"
+            if isPaused { return "Paused — no source in use" }
+            return "Feeding “CamCycle” from \(selectedSource?.displayName ?? "no source")"
         case .deviceOnly:
             return "Camera extension installed, but not receiving video"
         case .notFound:
@@ -646,7 +696,7 @@ final class AppModel: ObservableObject {
         case .connected:
             if isBeRightBack { return "Sending the Be Right Back card" }
             if isPaused { return "Paused" }
-            return "Feeding from \(selectedCamera?.displayName ?? "no camera")"
+            return "Feeding from \(selectedSource?.displayName ?? "no source")"
         case .deviceOnly:
             return "Installed, but not receiving video"
         case .notFound:
@@ -674,7 +724,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Everything a bug report needs, in one paste. No device identifiers
-    /// beyond camera names, and nothing the window does not already show.
+    /// beyond source names, and nothing the window does not already show.
     var diagnosticSummary: String {
         let effectsOn = [
             effects.framing.safeArea == .widescreen
@@ -694,7 +744,8 @@ final class AppModel: ObservableObject {
             "Extension: \(extensionDescription)",
             "Virtual camera: \(feedDescription)",
             "Camera access: \(cameraAccessDescription)",
-            "Main camera: \(selectedCamera?.displayName ?? "none")",
+            "Screen Recording: \(screenRecordingDescription)",
+            "Main source: \(selectedSource.map(sourceDescription) ?? "none")",
             "Overlays: \(layers.isEmpty ? "none" : layers.map(layerDescription).joined(separator: "; "))",
             "Effects: \(effectsOn.isEmpty ? "none" : effectsOn.joined(separator: ", "))",
             "Paused: \(isPaused)  Be Right Back: \(isBeRightBack)  Auto-Switch: \(isAutoSwitching)",
@@ -710,9 +761,17 @@ final class AppModel: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
+    /// "Desk View" for a camera, "Display 2 (Studio Display) [display]" for a
+    /// screen, with `· not found` for a picked source that cannot be found.
+    private func sourceDescription(_ source: Source) -> String {
+        guard let screen = source.screen else { return source.displayName }
+        let named = "\(source.displayName) [\(screen.kindTitle.lowercased())]"
+        return source.isAvailable ? named : "\(named) · not found"
+    }
+
     /// One layer for the diagnostics: `1 Desk View · bottom right · 25 %`, or
     /// with a free position `· custom (0.62, 0.31)`, and when disabled
-    /// `· off (main camera)` — or plain `· off` once the main camera has moved
+    /// `· off (main source)` — or plain `· off` once the main source has moved
     /// on or the layer arrived switched off from a 2.2 blob.
     private func layerDescription(_ resolved: ResolvedLayer) -> String {
         let layer = resolved.layer
@@ -724,12 +783,12 @@ final class AppModel: ObservableObject {
             placement = String(format: "custom (%.2f, %.2f)", x, y)
         }
         var parts = [
-            "\(resolved.index + 1) \(resolved.device?.displayName ?? "not connected")",
+            "\(resolved.index + 1) \(resolved.source.map(sourceDescription) ?? "not connected")",
             placement,
             ValueFormat.percent(layer.sizeFraction),
         ]
         if !layer.enabled {
-            parts.append(layer.cameraUniqueID == mainCameraID ? "off (main camera)" : "off")
+            parts.append(layer.sourceID == mainSourceID ? "off (main source)" : "off")
         }
         return parts.joined(separator: " · ")
     }

@@ -1,7 +1,6 @@
-import AVFoundation
 import SwiftUI
 
-/// Auto-Switch: the timer and which cameras it walks through.
+/// Auto-Switch: the timer and which sources it walks through.
 struct AutoSwitchPane: View {
 
     @ObservedObject var model: AppModel
@@ -14,7 +13,7 @@ struct AutoSwitchPane: View {
     }
 
     private var rotationCard: some View {
-        Card("Rotation", subtitle: "Switches to the next camera in the rotation on a timer. Choosing a camera by shortcut stops it.") {
+        Card("Rotation", subtitle: "Switches to the next source in the rotation on a timer. Choosing a source by shortcut stops it.") {
             SettingRow("Auto-Switch") {
                 HStack(spacing: Theme.Spacing.s) {
                     KbdChip(model.shortcutLabel(for: .toggleAutoSwitch))
@@ -41,31 +40,46 @@ struct AutoSwitchPane: View {
         }
     }
 
+    /// Cameras are in until unticked, screens out until ticked: a timer must
+    /// never put a desktop on the air that nobody chose.
     private var membershipCard: some View {
-        Card("Cameras in rotation", subtitle: "A camera you plug in later joins the rotation on its own.") {
-            if model.cameras.isEmpty {
-                Text("No cameras found")
+        Card(
+            "Sources in rotation",
+            subtitle: "A camera you plug in later joins the rotation on its own; a display or window waits to be ticked."
+        ) {
+            if model.sources.isEmpty {
+                Text("No sources found")
                     .font(Theme.Typography.body)
                     .foregroundStyle(palette.textSecondary)
             } else {
-                ForEach(model.cameras, id: \.uniqueID) { device in
-                    Toggle(isOn: rotationBinding(for: device)) {
+                ForEach(model.sources) { source in
+                    Toggle(isOn: rotationBinding(for: source)) {
                         HStack(spacing: Theme.Spacing.s) {
-                            Text(device.displayName)
+                            Image(systemName: source.symbolName)
+                                .font(.system(size: 13))
+                                .foregroundStyle(palette.textMuted)
+                                .frame(width: 18)
+                                .accessibilityHidden(true)
+                            Text(source.displayName)
                                 .font(Theme.Typography.body)
                                 .foregroundStyle(palette.textPrimary)
-                            if model.isSelected(device) {
+                            if model.isSelected(source) {
                                 PillBadge(text: "main", tone: .accent)
                             }
-                            if case .overlay(let index, true) = model.role(of: device) {
+                            if case .overlay(let index, true) = model.role(of: source) {
                                 PillBadge(text: "overlay \(index + 1) · skipped", tone: .neutral)
+                            }
+                            if !source.isAvailable {
+                                PillBadge(text: "not found · skipped", tone: .warning)
                             }
                         }
                     }
                     .toggleStyle(.checkbox)
+                    .accessibilityLabel("\(source.kindDescription), \(source.displayName)")
                 }
             }
-            Footnote("Taking every camera out of the rotation falls back to rotating through all of them, so the rotation can never strand itself.")
+            Footnote(
+                "Taking every camera out of the rotation falls back to rotating through all of them, so the rotation can never strand itself. Screens are out of the rotation until you tick them, and the fallback when every source is unticked rotates through the cameras only.")
         }
     }
 
@@ -83,7 +97,7 @@ struct AutoSwitchPane: View {
         Binding(get: { model.autoSwitchInterval }, set: { model.setAutoSwitchInterval($0) })
     }
 
-    private func rotationBinding(for device: AVCaptureDevice) -> Binding<Bool> {
-        Binding(get: { model.isInRotation(device) }, set: { model.setRotation($0, for: device) })
+    private func rotationBinding(for source: Source) -> Binding<Bool> {
+        Binding(get: { model.isInRotation(source) }, set: { model.setRotation($0, for: source) })
     }
 }

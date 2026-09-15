@@ -72,10 +72,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menus.statusMenu()
     }
 
-    /// The Camera menu in the menu bar lists whatever cameras exist right now,
+    /// The Source menu in the menu bar lists whatever sources exist right now,
     /// so it is filled in as it opens rather than rebuilt on every change.
     func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.items = menus.cameraMenuItems()
+        menu.items = menus.sourceMenuItems()
     }
 
     // MARK: Window
@@ -103,13 +103,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.orderFrontStandardAboutPanel(nil)
     }
 
-    // MARK: Cameras and sharing
+    // MARK: Sources and sharing
 
-    @objc func selectCamera(_ sender: NSMenuItem) {
-        model.selectCamera(at: sender.tag)
+    @objc func selectSource(_ sender: NSMenuItem) {
+        model.selectSource(at: sender.tag)
     }
 
-    @objc func cycleCamera() {
+    @objc func cycleSource() {
         model.cycle()
     }
 
@@ -134,11 +134,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.startAutoSwitch(every: interval)
     }
 
+    /// `sender.representedObject` is the source's raw ID.
     @objc func toggleRotationMembership(_ sender: NSMenuItem) {
-        guard let uniqueID = sender.representedObject as? String,
-            let device = model.cameras.first(where: { $0.uniqueID == uniqueID })
+        guard let rawID = sender.representedObject as? String,
+            let source = model.sources.first(where: { $0.id == SourceID(rawValue: rawID) })
         else { return }
-        model.setRotation(!model.isInRotation(device), for: device)
+        model.setRotation(!model.isInRotation(source), for: source)
     }
 
     @objc func toggleMirror() {

@@ -56,7 +56,8 @@ struct PreviewPanel: View {
                 .accessibilityHint(
                     dragHint(
                         canPan: canPan,
-                        hasInsets: interactive && model.layers.contains { $0.layer.enabled && $0.device != nil }))
+                        hasInsets: interactive
+                            && model.layers.contains { $0.layer.enabled && $0.source?.isAvailable == true }))
 
             if !collapsed, !model.isPaused, model.effects.framing.guideIsVisible {
                 SafeAreaGuide(safeArea: model.effects.framing.safeArea, videoSize: videoSize)
@@ -192,13 +193,13 @@ struct PreviewPanel: View {
     // MARK: State
 
     private enum Presentation {
-        case noCamera, paused, beRightBack, noFrames, live(Int)
+        case noSource, paused, beRightBack, noFrames, live(Int)
     }
 
     private var state: Presentation {
         if model.isBeRightBack { return .beRightBack }
         if model.isPaused { return .paused }
-        guard model.selectedCamera != nil else { return .noCamera }
+        guard model.selectedSource != nil else { return .noSource }
         let stats = model.pipelineStats
         if model.isPreviewActive, stats.lastFrameAge.isFinite, stats.lastFrameAge > 2 {
             return .noFrames
@@ -209,44 +210,57 @@ struct PreviewPanel: View {
     private var badge: some View {
         Group {
             switch state {
-            case .noCamera:
-                PillBadge(text: "No camera", tone: .neutral, dot: true)
+            case .noSource:
+                PillBadge(text: "No source", tone: .neutral, dot: true)
             case .paused:
                 PillBadge(text: "PAUSED", tone: .neutral, dot: true)
             case .beRightBack:
                 PillBadge(text: model.isPaused ? "BRB · PAUSED" : "BRB", tone: .accent, dot: true)
             case .noFrames:
                 PillBadge(text: "No frames", tone: .warning, dot: true)
-                    .help("Nothing has arrived from the camera for a few seconds.")
+                    .help(liveHelp.isEmpty ? "Nothing has arrived from the source for a few seconds." : liveHelp)
             case .live(let fps):
                 PillBadge(
-                    text: model.isPreviewActive ? "LIVE · \(fps) fps" : "LIVE", tone: .success, dot: true)
+                    text: model.isPreviewActive ? "LIVE · \(fps) fps" : "LIVE", tone: .success, dot: true
+                )
+                .help(liveHelp)
             }
         }
     }
 
+    /// A screen main source keeps its last frame going out at 30 fps even
+    /// when its stream has stopped, so the badge alone cannot tell; its help
+    /// carries the permission or stream state the row shows. A stream that
+    /// never started holds no frame and reads *No frames* instead, whose
+    /// help gives the same reason. Empty — no tooltip — for a camera or a
+    /// running stream.
+    private var liveHelp: String {
+        guard let source = model.selectedSource, source.isScreen else { return "" }
+        return model.availabilityNote(for: source) ?? model.screenFeedDescription(for: .main) ?? ""
+    }
+
     /// The preview-side half of "the state says so": a layer that is not
-    /// drawing is named here, and its row on Preview & Cameras explains how
+    /// drawing is named here, and its row on Preview & Sources explains how
     /// to bring it back. The help names the cause: a layer stays disabled
-    /// after the main camera has moved on, and a 2.2 overlay that was
-    /// switched off migrates disabled, so "its camera is the main camera" is
+    /// after the main source has moved on, and a 2.2 overlay that was
+    /// switched off migrates disabled, so "its source is the main source" is
     /// only true while it is.
     private var disabledLayerChips: some View {
         ForEach(model.layers.filter { !$0.layer.enabled }) { resolved in
             PillBadge(text: "Overlay \(resolved.index + 1) off", tone: .neutral, dot: true)
                 .help(
-                    model.mainCameraID == resolved.layer.cameraUniqueID
-                        ? "Its camera is the main camera. Choose Overlay on that camera's row to turn it back on."
-                        : "Turned off. Choose Overlay on its camera's row to turn it back on.")
+                    model.mainSourceID == resolved.layer.sourceID
+                        ? "Its source is the main source. Choose Overlay on that source's row to turn it back on."
+                        : "Turned off. Choose Overlay on its source's row to turn it back on.")
         }
     }
 
     private var accessibilityValue: String {
         switch state {
-        case .noCamera: return "no camera connected"
-        case .paused: return "paused, cameras released"
+        case .noSource: return "no source connected"
+        case .paused: return "paused, cameras and screens released"
         case .beRightBack: return "showing the Be Right Back card"
-        case .noFrames: return "no frames arriving from the camera"
+        case .noFrames: return "no frames arriving from the source"
         case .live(let fps): return "\(fps) frames per second, live"
         }
     }
@@ -284,7 +298,7 @@ struct PreviewPanel: View {
 
     private var pausedCard: some View {
         VStack(spacing: Theme.Spacing.m) {
-            Text("Paused — cameras released")
+            Text("Paused — cameras and screens released")
                 .font(Theme.Typography.cardTitle)
                 .foregroundStyle(palette.textPrimary)
             Text("Other apps see the CamCycle placeholder card until you resume.")
@@ -301,10 +315,10 @@ struct PreviewPanel: View {
 
     /// The gradient behind the bar is decoration: it does not take hits, so a
     /// drag that starts on an inset under the bar still moves the inset. The
-    /// controls and the camera name keep theirs.
+    /// controls and the source name keep theirs.
     private var bottomBar: some View {
         HStack(spacing: Theme.Spacing.s) {
-            Text(model.selectedCamera?.displayName ?? "No camera")
+            Text(model.selectedSource?.displayName ?? "No source")
                 .font(Theme.Typography.secondary.weight(.semibold))
                 .foregroundStyle(Color.white.opacity(0.9))
                 .lineLimit(1)
@@ -357,7 +371,7 @@ struct PreviewPanel: View {
     private var collapsedStrip: some View {
         HStack(spacing: Theme.Spacing.m) {
             badge
-            Text(model.selectedCamera?.displayName ?? "No camera")
+            Text(model.selectedSource?.displayName ?? "No source")
                 .font(Theme.Typography.secondary)
                 .foregroundStyle(palette.textSecondary)
                 .lineLimit(1)

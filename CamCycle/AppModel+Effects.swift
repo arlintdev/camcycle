@@ -5,7 +5,7 @@ import os.log
 
 private let log = Logger(subsystem: CamCycleConstants.appBundleIdentifier, category: "effects")
 
-/// Effects, per-camera presets, Be Right Back and the preview — every intent
+/// Effects, per-source presets, Be Right Back and the preview — every intent
 /// that ends in `capture.apply`. The layer intents in `AppModel+Layers.swift`
 /// take the same write path.
 extension AppModel {
@@ -14,8 +14,8 @@ extension AppModel {
 
     /// Applies `change` to a copy, clamps it, enforces the role rules, and if
     /// anything differs publishes it, persists it and hands it to the
-    /// pipeline. Camera framing goes to the selected camera's preset;
-    /// everything else to the global blob.
+    /// pipeline. Framing goes to the selected source's preset; everything
+    /// else to the global blob.
     func updateEffects(_ change: (inout EffectSettings) -> Void) {
         let previous = effects
         var next = previous
@@ -38,7 +38,7 @@ extension AppModel {
             slowBlurSamples = 0
         }
 
-        if next.camera != previous.camera, let id = selectedCamera?.uniqueID {
+        if next.camera != previous.camera, let id = selectedSource?.id.rawValue {
             // A preset equal to the starting point is not worth keeping; it
             // would only stop the legacy mirror seed from applying later.
             presets[id] = next.camera == initialPreset ? nil : next.camera
@@ -48,7 +48,7 @@ extension AppModel {
 
         capture.apply(next)
         if next.layers != previous.layers {
-            syncOverlayFeeds()
+            syncSourceFeeds()
         }
         if next.blur.enabled != previous.blur.enabled {
             updateStatsSampling()
@@ -67,7 +67,7 @@ extension AppModel {
 
     // MARK: Reset
 
-    /// Colour, blur, the name tag and the current camera's framing. Overlay
+    /// Colour, blur, the name tag and the current source's framing. Overlay
     /// layers and the Be Right Back card are configuration rather than
     /// effects and have their own resets.
     func resetEffects() {
@@ -188,23 +188,32 @@ extension AppModel {
 
     // MARK: Composition
 
-    /// The framing a camera starts with before the user changes anything.
+    /// The framing a source starts with before the user changes anything.
     var initialPreset: CameraPreset {
         CameraPreset.initial(legacyMirror: effectsStore.legacyMirrorDefault)
     }
 
-    func preset(for device: AVCaptureDevice?) -> CameraPreset {
-        device.flatMap { presets[$0.uniqueID] } ?? initialPreset
+    func preset(for source: Source?) -> CameraPreset {
+        source.flatMap { presets[$0.id.rawValue] } ?? initialPreset
     }
 
-    /// The selected camera's native frame size. Together with the preset it
+    /// The selected source's native frame size. Together with the preset it
     /// decides how much pan travel a zoom level gives; travel depends only on
-    /// the aspect ratio, so the resolution the session eventually settles on
-    /// cannot change the answer.
-    var selectedCameraExtent: CGRect {
-        guard let device = selectedCamera else { return FrameProcessor.output }
-        let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
-        return CGRect(x: 0, y: 0, width: CGFloat(dimensions.width), height: CGFloat(dimensions.height))
+    /// the aspect ratio, so the resolution a camera session eventually
+    /// settles on cannot change the answer. A screen's is what the planner
+    /// sizes its main stream to — the same function the feed used, so the
+    /// sliders and the render agree.
+    var selectedSourceExtent: CGRect {
+        guard let source = selectedSource else { return FrameProcessor.output }
+        switch source.kind {
+        case .camera(let device):
+            let dimensions = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            return CGRect(x: 0, y: 0, width: CGFloat(dimensions.width), height: CGFloat(dimensions.height))
+        case .screen:
+            guard let pixelSize = catalog.screenPixelSize(for: source.id) else { return FrameProcessor.output }
+            let planned = ScreenStreamPlanner.size(for: .main, minimum: nil, sourcePixelSize: pixelSize)
+            return CGRect(x: 0, y: 0, width: CGFloat(planned.width), height: CGFloat(planned.height))
+        }
     }
 
     /// Half the overflow per axis in output pixels at the current zoom; zero
@@ -214,20 +223,20 @@ extension AppModel {
     var panTravel: CGSize {
         let frame = FrameGeometry.pictureFrame(framing: effects.framing, output: FrameProcessor.output)
         return FrameGeometry.panTravel(
-            sourceExtent: selectedCameraExtent, preset: effects.camera, output: frame.rect, fitsWhole: frame.fitsWhole)
+            sourceExtent: selectedSourceExtent, preset: effects.camera, output: frame.rect, fitsWhole: frame.fitsWhole)
     }
 
-    /// The selected camera changed. Its preset is composed before the feed
-    /// switches so the first frame is already framed; if the camera was an
+    /// The selected source changed. Its preset is composed before the feed
+    /// switches so the first frame is already framed; if the source was an
     /// overlay, that layer is disabled — kept in place with its settings —
     /// rather than swapped or reassigned, so a shot arranged by hand never
     /// moves by itself.
-    func mainCameraChanged(to device: AVCaptureDevice?) {
-        mainCameraID = device?.uniqueID
+    func mainSourceChanged(to source: Source?) {
+        mainSourceID = source?.id
 
         let previous = effects
         var next = previous
-        next.camera = preset(for: device)
+        next.camera = preset(for: source)
         enforceRoles(&next)
 
         if next != previous {
@@ -241,12 +250,12 @@ extension AppModel {
         }
         capture.apply(next)
         // The displaced slot is told to let go before the main feed is asked
-        // to open the device. The two run on different session queues, so
-        // this is an order of requests, not of completion; macOS lets two
-        // sessions share a camera, and the slot's last frames are dropped by
-        // the processor because they no longer name the layer's camera.
-        syncOverlayFeeds()
-        capture.use(device)
+        // to open the source — `syncSourceFeeds` does the overlays first and
+        // the main slot last. The two run on different queues, so this is an
+        // order of requests, not of completion; macOS lets two sessions share
+        // a camera, and the slot's last frames are dropped by the processor
+        // because they no longer name the layer's source.
+        syncSourceFeeds()
     }
 
     // MARK: Pipeline statistics and degradation

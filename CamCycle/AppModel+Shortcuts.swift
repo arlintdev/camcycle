@@ -64,9 +64,9 @@ extension AppModel {
         ShortcutBindings.defaults.combo(for: action).map(KeyComboFormatter.symbols(for:)) ?? ""
     }
 
-    /// 1-based, matching the menu order; nil beyond the ninth camera, which
+    /// 1-based, matching the menu order; nil beyond the ninth source, which
     /// has no shortcut.
-    func shortcutLabel(forCameraAt position: Int) -> String? {
+    func shortcutLabel(forSourceAt position: Int) -> String? {
         position <= 9 ? shortcutLabel(for: .selectCamera(position)) : nil
     }
 

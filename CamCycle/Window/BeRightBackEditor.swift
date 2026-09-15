@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /// The Be Right Back card: on/off, solid colour or image, title and subtitle.
 ///
 /// Closes the Effects pane: it is a sharing state rather than a part of the
-/// shot, and Preview & Cameras holds only the shot. The toggle, the shortcut
+/// shot, and Preview & Sources holds only the shot. The toggle, the shortcut
 /// and the footer and preview buttons all reach it from anywhere.
 struct BeRightBackEditor: View {
 
@@ -54,7 +54,7 @@ struct BeRightBackEditor: View {
                 imageRow
             }
             HStack {
-                Footnote("Your camera stays on so coming back is instant. To turn the camera light off, use Pause.")
+                Footnote("Your sources stay on so coming back is instant. To turn the camera light off, use Pause.")
                 Spacer()
                 Button("Reset card") { resetCard() }
                     .buttonStyle(.bordered)

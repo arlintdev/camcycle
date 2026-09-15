@@ -55,7 +55,7 @@ struct MainWindowView: View {
     @ViewBuilder private var paneBody: some View {
         switch windowState.section {
         case .cameras:
-            CamerasPane(model: model, windowState: windowState)
+            SourcesPane(model: model, windowState: windowState)
         case .effects:
             EffectsPane(model: model)
         case .autoSwitch:
@@ -94,7 +94,7 @@ private struct PaneHeader: View {
             case .effects:
                 Button("Reset effects") { model.resetEffects() }
                     .buttonStyle(.bordered)
-                    .help("Colour, blur, the name tag and this camera's framing back to their defaults")
+                    .help("Colour, blur, the name tag and this source's framing back to their defaults")
             case .shortcuts:
                 Button("Restore defaults") { model.resetAllShortcuts() }
                     .buttonStyle(.bordered)
@@ -126,7 +126,7 @@ extension AppModel {
             get: {
                 self.effects.layers.indices.contains(index)
                     ? self.effects.layers[index][keyPath: keyPath]
-                    : OverlayLayer(cameraUniqueID: "")[keyPath: keyPath]
+                    : OverlayLayer(sourceID: .camera(""))[keyPath: keyPath]
             },
             set: { value in
                 guard self.effects.layers.indices.contains(index) else { return }

@@ -1,8 +1,8 @@
 import Foundation
 
-/// Rotates through the enabled cameras on a fixed interval.
+/// Rotates through the sources in the rotation on a fixed interval.
 ///
-/// Kept separate from `CameraCatalog` so the catalog stays a plain model of
+/// Kept separate from `SourceCatalog` so the catalog stays a plain model of
 /// what is available and chosen, with no notion of time.
 final class AutoSwitcher {
 

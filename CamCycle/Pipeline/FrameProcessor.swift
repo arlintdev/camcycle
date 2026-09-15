@@ -9,14 +9,18 @@ import os.log
 private let log = Logger(subsystem: CamCycleConstants.appBundleIdentifier, category: "processor")
 private let signposter = OSSignposter(subsystem: CamCycleConstants.appBundleIdentifier, category: "processor")
 
-/// The newest frame from one overlay camera, stamped with the host time it
-/// arrived so a camera that has gone quiet is noticed, and with the camera
-/// it came from: a slot's previous camera keeps delivering until its session
-/// has reconfigured, and those frames must not be drawn as the new layer.
-struct OverlayFrame {
+/// A frame from any source, stamped with the host time it arrived and with
+/// the source it came from: a slot's previous source keeps delivering until
+/// its session has reconfigured, and those frames must not be drawn as the
+/// new layer. `isHeld` is the one difference between kinds the pipeline
+/// cares about: a camera frame goes stale after a second, because a quiet
+/// camera has stopped; a screen frame is the screen until the next one,
+/// because a quiet screen has merely not changed.
+struct SourceFrame {
     let buffer: CVPixelBuffer
-    let cameraUniqueID: String
+    let sourceID: SourceID
     let hostTime: CMTime
+    let isHeld: Bool
 }
 
 /// A person mask from Vision, with the one before it for temporal smoothing.
@@ -33,7 +37,7 @@ struct FrameInput {
     let source: CVPixelBuffer
     /// One entry per layer slot, the slot's latest frame or nil. The layers
     /// are combined latest-per-layer with no sync between them.
-    let overlays: [OverlayFrame?]
+    let overlays: [SourceFrame?]
     let mask: MaskSample?
     let now: CMTime
 }
@@ -62,8 +66,9 @@ final class FrameProcessor {
     /// A mask older than this is a person who has moved; better an unblurred
     /// frame than a blur that cuts through them.
     private static let maskStaleness: TimeInterval = 2
-    /// An overlay frame older than this means the camera stopped delivering;
-    /// the inset disappears rather than freezing.
+    /// A camera overlay frame older than this means the camera stopped
+    /// delivering; the inset disappears rather than freezing. Held (screen)
+    /// frames are exempt.
     private static let overlayStaleness: TimeInterval = 1
 
     /// The RGB space frames are matched into before CoreImage applies the
@@ -167,13 +172,14 @@ final class FrameProcessor {
                 strength: settings.blur.strength)
         }
         // List order is z-order: a later layer draws over an earlier one where
-        // they overlap. A layer with no fresh frame from its own camera is
-        // skipped and the ones after it still draw; the camera check is what
-        // makes a slot safe to reassign without waiting for its session.
+        // they overlap. A layer with no fresh frame from its own source is
+        // skipped and the ones after it still draw; the source check is what
+        // makes a slot safe to reassign without waiting for its session. A
+        // held frame is never stale.
         for (slot, layer) in settings.layers.enumerated() where layer.enabled {
             guard slot < input.overlays.count, let frame = input.overlays[slot],
-                frame.cameraUniqueID == layer.cameraUniqueID,
-                (input.now - frame.hostTime).seconds < Self.overlayStaleness
+                frame.sourceID == layer.sourceID,
+                frame.isHeld || (input.now - frame.hostTime).seconds < Self.overlayStaleness
             else { continue }
             image = composited(frame: frame, layer: layer, slot: slot, safeArea: safeArea, over: image)
         }
@@ -335,7 +341,7 @@ final class FrameProcessor {
     /// One layer's inset over the running composite, framed with the layer's
     /// own rotation and mirror, through that slot's blend and artwork.
     private func composited(
-        frame: OverlayFrame, layer: OverlayLayer, slot: Int, safeArea: CGRect, over base: CIImage
+        frame: SourceFrame, layer: OverlayLayer, slot: Int, safeArea: CGRect, over base: CIImage
     ) -> CIImage {
         let inset = FrameGeometry.insetRect(layer: layer, safeArea: safeArea, output: Self.output)
         let artwork = insetArtwork(slot: slot, rect: inset, cornerRadius: layer.cornerRadius, border: layer.border)
