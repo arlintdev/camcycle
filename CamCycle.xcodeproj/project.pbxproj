@@ -65,6 +65,7 @@
 		B000003B000000000000001 /* AppModel+Layers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A000003F000000000000001 /* AppModel+Layers.swift */; };
 		B000003C000000000000001 /* CameraCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000040000000000000001 /* CameraCard.swift */; };
 		B000003D000000000000001 /* PreviewInsets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000041000000000000001 /* PreviewInsets.swift */; };
+		B000003E000000000000001 /* CaptureFormat.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000042000000000000001 /* CaptureFormat.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -154,6 +155,7 @@
 		A000003F000000000000001 /* AppModel+Layers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppModel+Layers.swift"; sourceTree = "<group>"; };
 		A0000040000000000000001 /* CameraCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraCard.swift; sourceTree = "<group>"; };
 		A0000041000000000000001 /* PreviewInsets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewInsets.swift; sourceTree = "<group>"; };
+		A0000042000000000000001 /* CaptureFormat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFormat.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -257,6 +259,7 @@
 				A0000024000000000000001 /* FrameTicker.swift */,
 				A0000025000000000000001 /* FrameProcessor.swift */,
 				A0000026000000000000001 /* CameraFeed.swift */,
+				A0000042000000000000001 /* CaptureFormat.swift */,
 			);
 			path = Pipeline;
 			sourceTree = "<group>";
@@ -442,6 +445,7 @@
 				B000003B000000000000001 /* AppModel+Layers.swift in Sources */,
 				B000003C000000000000001 /* CameraCard.swift in Sources */,
 				B000003D000000000000001 /* PreviewInsets.swift in Sources */,
+				B000003E000000000000001 /* CaptureFormat.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
