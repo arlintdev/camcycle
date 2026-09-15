@@ -1,16 +1,22 @@
 import CoreGraphics
 import CoreImage
 import CoreText
+import CoreVideo
 import Foundation
 
 /// Rasterises the static artwork the processor composites over video: the
 /// name tag, the picture-in-picture mask and border, and the Be Right Back
 /// card.
 ///
-/// CoreGraphics and CoreText rather than AppKit, so the results are plain
-/// `CGImage`s with no view or screen involved, and so the same code could run
-/// anywhere the pipeline does. Everything here is drawn once per settings
-/// change and cached by the processor; nothing runs per frame.
+/// CoreGraphics and CoreText rather than AppKit, so the results need no view
+/// or screen and the same code could run anywhere the pipeline does.
+/// Everything here is drawn once per settings change and cached by the
+/// processor; nothing runs per frame. The artwork the processor composites on
+/// every frame — the tag, the masks and the rings — is drawn straight into an
+/// IOSurface-backed pixel buffer, which CoreImage reads as a texture with no
+/// copy; a `CGImage` would be re-read and re-uploaded on each render. The Be
+/// Right Back card is rendered exactly once into its own frame, so it stays a
+/// plain `CGImage`.
 enum CardRenderer {
 
     /// The accent used for the bar-style tag stripe — the app's own colour, so
@@ -46,7 +52,8 @@ enum CardRenderer {
             width: (textWidth + horizontalPadding * 2 + stripeWidth).rounded(.up),
             height: (textHeight + verticalPadding * 2).rounded(.up))
 
-        guard let context = makeContext(size: size, scale: scale) else { return nil }
+        guard let canvas = Canvas(size: size, scale: scale, layout: .color) else { return nil }
+        let context = canvas.context
         let bounds = CGRect(origin: .zero, size: size)
         let radius = tag.style == .pill ? size.height / 2 : 6
         context.addPath(CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil))
@@ -69,8 +76,7 @@ enum CardRenderer {
             baseline -= line.descent + lineGap
         }
 
-        guard let image = context.makeImage() else { return nil }
-        let ciImage = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+        let ciImage = canvas.finish().transformed(by: CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
         return (ciImage, size)
     }
 
@@ -81,7 +87,8 @@ enum CardRenderer {
     /// is exactly "show the background".
     static func insetMask(rect: CGRect, cornerRadius: CGFloat) -> CIImage? {
         let size = CGSize(width: rect.width.rounded(), height: rect.height.rounded())
-        guard let context = makeGrayContext(size: size) else { return nil }
+        guard let canvas = Canvas(size: size, scale: 1, layout: .gray) else { return nil }
+        let context = canvas.context
         let bounds = CGRect(origin: .zero, size: size)
         let radius = min(cornerRadius, min(size.width, size.height) / 2)
         context.setFillColor(gray: 0, alpha: 1)
@@ -89,16 +96,15 @@ enum CardRenderer {
         context.addPath(CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil))
         context.setFillColor(gray: 1, alpha: 1)
         context.fillPath()
-        guard let image = context.makeImage() else { return nil }
-        return CIImage(cgImage: image, options: [.colorSpace: NSNull()])
-            .transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
+        return canvas.finish().transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
     }
 
     /// The border ring drawn just inside `rect`, so it never spills past the
     /// mask, positioned in output space.
     static func insetBorder(rect: CGRect, cornerRadius: CGFloat, border: OverlayBorder) -> CIImage? {
         let size = CGSize(width: rect.width.rounded(), height: rect.height.rounded())
-        guard let context = makeContext(size: size, scale: 1) else { return nil }
+        guard let canvas = Canvas(size: size, scale: 1, layout: .color) else { return nil }
+        let context = canvas.context
         let width = CGFloat(border.width)
         let inner = CGRect(origin: .zero, size: size).insetBy(dx: width / 2, dy: width / 2)
         let radius = max(0, min(cornerRadius - width / 2, min(inner.width, inner.height) / 2))
@@ -106,9 +112,7 @@ enum CardRenderer {
         context.setStrokeColor(border.color.cgColor)
         context.setLineWidth(width)
         context.strokePath()
-        guard let image = context.makeImage() else { return nil }
-        return CIImage(cgImage: image)
-            .transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
+        return canvas.finish().transformed(by: CGAffineTransform(translationX: rect.minX, y: rect.minY))
     }
 
     // MARK: Be Right Back
@@ -212,7 +216,8 @@ enum CardRenderer {
         CGColor(srgbRed: 1, green: 1, blue: 1, alpha: alpha)
     }
 
-    /// Premultiplied BGRA, sRGB — the layout CoreImage ingests without a swizzle.
+    /// Premultiplied BGRA, sRGB — the layout CoreImage ingests without a
+    /// swizzle. For the Be Right Back card only, which is rendered once.
     private static func makeContext(size: CGSize, scale: CGFloat) -> CGContext? {
         let width = Int((size.width * scale).rounded(.up))
         let height = Int((size.height * scale).rounded(.up))
@@ -220,8 +225,7 @@ enum CardRenderer {
             let space = CGColorSpace(name: CGColorSpace.sRGB),
             let context = CGContext(
                 data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                space: space,
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+                space: space, bitmapInfo: Canvas.Layout.color.bitmapInfo)
         else { return nil }
         context.scaleBy(x: scale, y: scale)
         context.setAllowsAntialiasing(true)
@@ -230,12 +234,99 @@ enum CardRenderer {
         return context
     }
 
-    private static func makeGrayContext(size: CGSize) -> CGContext? {
-        let width = Int(size.width)
-        let height = Int(size.height)
-        guard width > 0, height > 0 else { return nil }
-        return CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
+    /// A `CGContext` drawing straight into an IOSurface-backed pixel buffer.
+    ///
+    /// The processor composites this artwork on every frame. Read through
+    /// `CIImage(cvPixelBuffer:)`, an IOSurface is the texture — no per-render
+    /// copy of the pixels and no upload — whereas an image made from a
+    /// `CGImage` is pulled through its data provider whenever CoreImage needs
+    /// it. Same pixel layouts as before (premultiplied BGRA in sRGB, or one
+    /// 8-bit grey channel), so what is drawn is unchanged.
+    private struct Canvas {
+        enum Layout {
+            case color
+            case gray
+
+            var pixelFormat: OSType {
+                switch self {
+                case .color: return kCVPixelFormatType_32BGRA
+                case .gray: return kCVPixelFormatType_OneComponent8
+                }
+            }
+
+            var bitmapInfo: UInt32 {
+                switch self {
+                case .color:
+                    return CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+                case .gray:
+                    return CGImageAlphaInfo.none.rawValue
+                }
+            }
+
+            var colorSpace: CGColorSpace? {
+                switch self {
+                case .color: return CGColorSpace(name: CGColorSpace.sRGB)
+                case .gray: return CGColorSpaceCreateDeviceGray()
+                }
+            }
+        }
+
+        let context: CGContext
+        private let buffer: CVPixelBuffer
+        private let layout: Layout
+        private let colorSpace: CGColorSpace
+
+        init?(size: CGSize, scale: CGFloat, layout: Layout) {
+            let width = Int((size.width * scale).rounded(.up))
+            let height = Int((size.height * scale).rounded(.up))
+            guard width > 0, height > 0, let space = layout.colorSpace else { return nil }
+            // IOSurface backing is the point; the row stride it chooses is
+            // handed to the context rather than assumed.
+            let attributes: [String: Any] = [
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()
+            ]
+            var created: CVPixelBuffer?
+            guard
+                CVPixelBufferCreate(
+                    kCFAllocatorDefault, width, height, layout.pixelFormat, attributes as CFDictionary, &created)
+                    == kCVReturnSuccess,
+                let buffer = created,
+                CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess,
+                let base = CVPixelBufferGetBaseAddress(buffer)
+            else { return nil }
+            // An IOSurface arrives with whatever was there before; the drawing
+            // below assumes a transparent (or black) canvas.
+            memset(base, 0, CVPixelBufferGetDataSize(buffer))
+            guard
+                let context = CGContext(
+                    data: base, width: width, height: height, bitsPerComponent: 8,
+                    bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: space, bitmapInfo: layout.bitmapInfo)
+            else {
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+                return nil
+            }
+            context.scaleBy(x: scale, y: scale)
+            context.setAllowsAntialiasing(true)
+            context.setShouldAntialias(true)
+            context.setShouldSmoothFonts(true)
+            self.context = context
+            self.buffer = buffer
+            self.layout = layout
+            colorSpace = space
+        }
+
+        /// Hands the pixels to CoreImage. Call once, after drawing. The mask
+        /// is read with no colour management, as it always was: matching would
+        /// lift its floor above zero and let background through everywhere.
+        func finish() -> CIImage {
+            context.flush()
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            switch layout {
+            case .color:
+                return CIImage(cvPixelBuffer: buffer, options: [.colorSpace: colorSpace])
+            case .gray:
+                return CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
+            }
+        }
     }
 }

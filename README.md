@@ -221,7 +221,12 @@ change that order.
 
 macOS has no multi-camera session, so each overlay camera gets a capture
 session of its own; the feeds meet on the way out, with the newest frame from
-each overlay drawn over each main frame, in order. A camera holds one role at
+each overlay drawn over each main frame, in order. An overlay camera runs the
+smallest 16:9 format that still has a pixel for every pixel of its inset —
+640×360 for a quarter-width inset on most webcams rather than 720p — at 30
+frames per second, which is what keeps three overlays from costing the frame
+rate; the field of view and features like Center Stage are the ones the
+camera had at 720p. A camera holds one role at
 a time. Auto-Switch and `⌃⌘0` skip overlay cameras; if you select an overlay's
 camera as the main one anyway — `⌃⌘n`, the menu, a click on *Main* — that
 overlay is turned **off**, not moved: its badge dims, its row and an *Overlay N
@@ -480,9 +485,20 @@ the error surfaced to the app is generic. Go there first.
 
 The *Diagnostics* card shows frames per second, render time, segmentation time
 and frames dropped for want of a buffer, and **Copy diagnostic summary** puts
-versions, extension state, cameras, effects and the shortcut table on the
-pasteboard. The processor and the segmenter emit `render` and `segment`
-signpost intervals under the `dev.arlint.CamCycle` subsystem for Instruments.
+versions, extension state, cameras, effects, the shortcut table and the
+per-stage timing split on the pasteboard. The processor and the segmenter emit
+`render` and `segment` signpost intervals under the `dev.arlint.CamCycle`
+subsystem for Instruments, and once a second the pipeline logs where the last
+second went — capture wait, graph, draw, emit, segmentation, overlay ages, pool
+drops — at debug level:
+
+```bash
+log stream --predicate 'subsystem == "dev.arlint.CamCycle" AND category == "pipeline"' --level debug
+```
+
+Each overlay feed logs the camera format it chose at info level (`overlay 2:
+… at 640×360 for a 320×180 inset`), so a frame-rate question starts with
+whether the small formats were actually picked.
 
 ### Testing 2.0
 

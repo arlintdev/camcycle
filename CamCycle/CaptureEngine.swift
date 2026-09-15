@@ -57,8 +57,9 @@ final class CaptureEngine {
         mainFeed = CameraFeed(
             name: "main", sessionQueueLabel: "dev.arlint.CamCycle.session",
             deliveryQueue: processingQueue, preferredPreset: nil)
-        // 720p when the camera offers it: a 40 % inset is under 512 px wide
-        // but must stay 16:9, and VGA would crop the field of view.
+        // Each overlay feed is told its inset's size by `apply` and runs the
+        // smallest 16:9 format that covers it; 720p is the fallback for a
+        // camera with no such format, because VGA would crop the field of view.
         let slots = (0..<OverlayLayer.maximumCount).map { _ in LatestValue<OverlayFrame?>(nil) }
         overlaySlots = slots
         // Read outside the closure: capturing `self` is not allowed until
@@ -70,7 +71,7 @@ final class CaptureEngine {
                 deliveryQueue: deliveryQueue, preferredPreset: .hd1280x720)
         }
 
-        mainFeed.onFrame = { [weak self] buffer, _, _ in self?.handleMainFrame(buffer) }
+        mainFeed.onFrame = { [weak self] buffer, _, captureTime in self?.handleMainFrame(buffer, capturedAt: captureTime) }
         // Each delegate does nothing but store into its own slot, which is
         // why one delivery queue for all three is enough. The frame carries
         // its camera so the processor can tell a late frame from the slot's
@@ -148,8 +149,18 @@ final class CaptureEngine {
     /// The frame after this call sees `settings`. Transitions that need more
     /// than a new snapshot — the Be Right Back clock, the segmenter's state —
     /// are worked out on the processing queue against the last applied value.
+    /// Each enabled layer's inset size goes to its slot's feed, which runs the
+    /// cheapest camera format that still covers the inset; the feed ignores a
+    /// size it already has, so a slider drag reconfigures a camera only when
+    /// it crosses a format boundary.
     func apply(_ settings: EffectSettings) {
         settingsSlot.store(settings)
+        let safeArea = settings.framing.safeArea.rect(in: EffectSettings.outputRect)
+        for (slot, layer) in settings.layers.enumerated() where layer.enabled && slot < overlayFeeds.count {
+            let inset = FrameGeometry.insetRect(layer: layer, safeArea: safeArea, output: EffectSettings.outputRect)
+            overlayFeeds[slot].setMinimumDimensions(
+                CaptureFormatChooser.requiredDimensions(insetSize: inset.size, rotation: layer.rotation))
+        }
         processingQueue.async {
             let previous = self.applied
             self.applied = settings
@@ -195,7 +206,11 @@ final class CaptureEngine {
 
     // MARK: Processing queue
 
-    private func handleMainFrame(_ source: CVPixelBuffer) {
+    /// A capture timestamp further than this from now is not on the host
+    /// clock, and would be reported as latency it is not.
+    private static let plausibleCaptureWait: TimeInterval = 1
+
+    private func handleMainFrame(_ source: CVPixelBuffer, capturedAt captureTime: CMTime) {
         let settings = settingsSlot.peek()
         guard !isPaused, !settings.beRightBack.active else { return }
         guard sink.state == .connected || relay.isActive else {
@@ -208,16 +223,25 @@ final class CaptureEngine {
             segmenter.submit(source, at: now)
         }
 
+        var timings = FrameTimings()
+        let waited = (now - captureTime).seconds
+        if waited >= 0, waited <= Self.plausibleCaptureWait {
+            timings.captureWait = UInt64(waited * 1_000_000_000)
+        }
         let started = DispatchTime.now().uptimeNanoseconds
         let input = FrameInput(
             source: source, overlays: overlaySlots.map { $0.peek() }, mask: segmenter.latestMask(), now: now)
-        guard let output = processor.render(input, settings: settings) else {
+        guard let rendered = processor.render(input, settings: settings) else {
             health.recordPoolExhausted()
             return
         }
-        emit(output, at: now)
+        let renderedAt = DispatchTime.now().uptimeNanoseconds
+        emit(rendered.buffer, at: now)
+        timings.render = renderedAt - started
+        timings.graph = rendered.graphNanoseconds
+        timings.emit = DispatchTime.now().uptimeNanoseconds - renderedAt
         health.recordFrame(
-            renderNanoseconds: DispatchTime.now().uptimeNanoseconds - started,
+            timings: timings,
             overlayAges: input.overlays.map { $0.map { (now - $0.hostTime).seconds } },
             maskAge: input.mask.map { now - $0.capturedAt })
     }
@@ -228,7 +252,7 @@ final class CaptureEngine {
         guard let frame = processor.beRightBackFrame(settings.beRightBack) else { return }
         let now = CMClockGetTime(CMClockGetHostTimeClock())
         emit(frame, at: now)
-        health.recordFrame(renderNanoseconds: 0, overlayAges: PipelineHealth.noOverlayAges, maskAge: nil)
+        health.recordFrame(timings: FrameTimings(), overlayAges: PipelineHealth.noOverlayAges, maskAge: nil)
     }
 
     /// One processed frame to both consumers: the extension's sink, exactly

@@ -6,11 +6,11 @@ private let log = Logger(subsystem: CamCycleConstants.appBundleIdentifier, categ
 
 /// One physical camera: a session, its input and a video data output.
 ///
-/// macOS has no multi-camera session, so the main camera and the overlay
-/// camera each get one of these. Switching cameras is swapping the input,
-/// which is why the extension needs no control channel; pausing stops the
-/// session outright, which is what releases the camera and turns its
-/// indicator light off.
+/// macOS has no multi-camera session, so the main camera and each overlay
+/// camera get one of these. Switching cameras is swapping the input, which is
+/// why the extension needs no control channel; pausing stops the session
+/// outright, which is what releases the camera and turns its indicator light
+/// off.
 final class CameraFeed: NSObject {
 
     private let name: String
@@ -23,6 +23,9 @@ final class CameraFeed: NSObject {
     // Confined to `sessionQueue`.
     private var currentInput: AVCaptureDeviceInput?
     private var isPaused = false
+    /// The smallest source the consumer can use; nil leaves the choice to the
+    /// session preset.
+    private var minimumDimensions: CMVideoDimensions?
 
     /// Delivered on the delivery queue with the unique ID of the camera that
     /// produced the frame and the frame's presentation time. The camera is
@@ -97,15 +100,29 @@ final class CameraFeed: NSObject {
                 )
             }
 
-            // A preset is applied only where the device supports it; the
-            // session default is whatever the camera prefers otherwise.
-            if let preset = self.preferredPreset, self.session.canSetSessionPreset(preset) {
-                self.session.sessionPreset = preset
-            }
+            self.applyFormat(to: device)
 
             if !self.session.outputs.contains(self.output), self.session.canAddOutput(self.output) {
                 self.session.addOutput(self.output)
             }
+        }
+    }
+
+    /// Any thread. The smallest source the consumer can use — for an overlay,
+    /// its inset's size — so the camera runs the cheapest format that still
+    /// has a pixel for every pixel drawn. A camera already attached is
+    /// reconfigured only when the choice actually changes, which happens at a
+    /// handful of size thresholds rather than on every step of a slider.
+    func setMinimumDimensions(_ dimensions: CMVideoDimensions) {
+        sessionQueue.async {
+            if let current = self.minimumDimensions,
+                current.width == dimensions.width, current.height == dimensions.height
+            {
+                return
+            }
+            self.minimumDimensions = dimensions
+            guard let device = self.currentInput?.device else { return }
+            self.applyFormat(to: device)
         }
     }
 
@@ -129,9 +146,65 @@ final class CameraFeed: NSObject {
     private func updateRunState() {
         let shouldRun = currentInput != nil && !isPaused
         if shouldRun, !session.isRunning {
+            // Re-checked on every start, so a format the session may have
+            // reset while stopped is put back before frames flow; a no-op
+            // when nothing changed.
+            if let device = currentInput?.device { applyFormat(to: device) }
             session.startRunning()
         } else if !shouldRun, session.isRunning {
             session.stopRunning()
+        }
+    }
+
+    /// Session queue. With a minimum size the device runs the format the
+    /// chooser picks; on macOS a format set on the device outranks the
+    /// session preset, which is left untouched so a device that falls back to
+    /// the preset later is not reconfigured twice. The frame rate is capped at
+    /// the pipeline's, since a 60 fps camera would only have every other frame
+    /// dropped by the latest-wins slot after being decoded. Without a minimum,
+    /// or when the device offers nothing suitable, the preset applies as it
+    /// always has. Touches the device only when something would change.
+    private func applyFormat(to device: AVCaptureDevice) {
+        guard let minimum = minimumDimensions,
+            let format = CaptureFormatChooser.format(
+                for: device, minimum: minimum, frameRate: CamCycleConstants.frameRate)
+        else {
+            // A preset is applied only where the device supports it; the
+            // session default is whatever the camera prefers otherwise.
+            if let preset = preferredPreset, session.sessionPreset != preset, session.canSetSessionPreset(preset) {
+                session.sessionPreset = preset
+            }
+            return
+        }
+
+        let formatChanges = !CMFormatDescriptionEqual(
+            device.activeFormat.formatDescription, otherFormatDescription: format.formatDescription)
+        let frameDuration = CamCycleConstants.frameDuration
+        let rate = Double(CamCycleConstants.frameRate)
+        let capsFrameRate = format.videoSupportedFrameRateRanges.contains {
+            $0.minFrameRate <= rate && rate <= $0.maxFrameRate
+        }
+        let durationChanges = capsFrameRate && device.activeVideoMinFrameDuration != frameDuration
+        guard formatChanges || durationChanges else { return }
+
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            if formatChanges {
+                device.activeFormat = format
+            }
+            // After the format, which resets the durations to its defaults.
+            if capsFrameRate {
+                device.activeVideoMinFrameDuration = frameDuration
+            }
+            let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            log.info(
+                "\(self.name, privacy: .public): \(device.localizedName, privacy: .public) at \(size.width)×\(size.height) for a \(minimum.width)×\(minimum.height) inset"
+            )
+        } catch {
+            log.error(
+                "\(self.name, privacy: .public): could not configure \(device.localizedName, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
         }
     }
 }
