@@ -28,6 +28,15 @@ shot is built — layer cards that expand to the camera's controls, and insets t
 into place on the preview. §22 is the spec; the sections it supersedes are amended in place
 and point there. The extension stays at 1.7; the app moves 2.2 → 2.3 (§18).
 
+**2.4 (branch `feat/screen-source`) starts with the frame rate**: measured on 2.3, one camera
+held 29–30 fps but the main camera plus two overlay cameras fell to ~14 fps. §23 records the
+diagnosis from the code and the changes: each overlay camera now runs the smallest 16:9 format
+that covers its inset instead of 720p, capped at 30 fps (`CaptureFormatChooser`, §11); the
+per-frame artwork is IOSurface-backed so CoreImage reads it without a copy (§8); and
+`PipelineHealth` splits every frame into capture wait / graph / draw / emit, publishes the split
+in `PipelineStats` and logs it once a second at debug level (§10). Output, behaviour and every
+security property are unchanged.
+
 ---
 
 ## 0. Hard constraints (restated, non-negotiable)
@@ -62,7 +71,7 @@ designs disagreed and what this document does.
 | Preview presentation | `AVSampleBufferDisplayLayer.sampleBufferRenderer` fed a **separate per-frame `CMSampleBuffer` wrapper carrying `kCMSampleAttachmentKey_DisplayImmediately`**. No control timebase. | Deterministic: no frame can be judged late and dropped. The wrapper is one small CF object per frame and never touches the buffer the sink receives. |
 | Blur opt-in | `BackgroundBlur.enabled` is **session-only** (excluded from `CodingKeys`, false at launch). Strength and quality persist. | The brief says "opt-in per session and off by default". |
 | Auto-switch vs overlay camera | Rotation and ⌃⌘0 cycling **skip** every camera that is an enabled overlay layer. 2.0–2.2: an explicit selection of the overlay camera **swapped** main and overlay. **2.3 (§22.3): an explicit selection of an overlay's camera *disables that layer*** (its settings survive; the row says why) — nothing is reassigned. | Skipping is deterministic and visible. With three layers a swap has no obvious target, and a silent reassignment would move a shot the user arranged by hand. |
-| Overlay session preset | `.hd1280x720` when supported, else the session default. | A 40 % inset is ≤ 512 px wide but must stay 16:9; `.vga640x480` would crop the field of view. |
+| Overlay session preset | 2.0–2.3: `.hd1280x720` when supported, else the session default. **2.4 (§23): the device's `activeFormat` is chosen per slot — the smallest 16:9 format at least the inset's size, preferring native 420v and keeping the 720p format's Center Stage / Portrait / Studio Light / Reactions support — and the frame rate is capped at 30; `.hd1280x720` remains the fallback for a camera with no such format.** | A 40 % inset is ≤ 512 px wide but must stay 16:9; `.vga640x480` would crop the field of view. Choosing a format explicitly keeps the aspect ratio and the features the preset gave while capturing four to nine times fewer pixels per overlay. |
 | Segmentation input | The **raw camera buffer** is submitted to Vision (orientation `.up`), one in flight, retained by the segmenter only until the request completes. | Avoids a per-frame 512×288 pre-render and a second pool. Vision downsamples internally. The mask is aligned by applying the same framing transform as the video. |
 | Mask temporal smoothing | The segmenter keeps the previous mask buffer; the processor blends `CIMix(previous, current, 0.5)` **inside the composite graph** when both masks have the same size. | Removes `.fast` flicker at zero extra renders and without a second `CIContext` on another queue. |
 | Shortcut table ownership | `HotKeyManager.bindings` **remains the single source of truth**, now `static let bindings = ShortcutBindingsStore()` (main-thread `ObservableObject`, persisted). Both mechanisms read `bindings.current`. | The brief asks for exactly this. A store gives the UI a `@Published` value and the mechanisms a change signal. |
@@ -128,7 +137,8 @@ Three new `PBXGroup`s under `C0000002000000000000001 /* CamCycle */`, each with 
 | `PreviewRelay.swift` | Owns the `AVSampleBufferDisplayLayer`; visibility gate; `DisplayImmediately` wrappers. |
 | `FrameTicker.swift` | 30 fps `DispatchSourceTimer` on the processing queue for BRB emission. |
 | `FrameProcessor.swift` | The effects chain: one `CIContext`, reused filters, cached artwork, pooled output. |
-| `CameraFeed.swift` | One `AVCaptureSession` + `AVCaptureVideoDataOutput`; input swapping; pause. |
+| `CameraFeed.swift` | One `AVCaptureSession` + `AVCaptureVideoDataOutput`; input swapping; pause; 2.4: the minimum source size and the format it implies. |
+| `CaptureFormat.swift` (2.4) | `CaptureFormatChooser`: the required source size for an inset and the cheapest device format that covers it (§23). |
 | `CamCycle/AppModel+Effects.swift` | Effects/preset/overlay/BRB/preview intents. |
 | *(rewritten)* `CamCycle/CaptureEngine.swift` | Coordinator (§11). |
 
@@ -218,6 +228,7 @@ File references continue from `A000001A000000000000001`, build files from `B0000
 | AppModel+Layers.swift (2.3) | A000003F000000000000001 | B000003B000000000000001 | CamCycle |
 | CameraCard.swift (2.3) | A0000040000000000000001 | B000003C000000000000001 | Window |
 | PreviewInsets.swift (2.3) | A0000041000000000000001 | B000003D000000000000001 | Window |
+| CaptureFormat.swift (2.4) | A0000042000000000000001 | B000003E000000000000001 | Pipeline |
 
 Removed in 2.3 (§22.14, UI step): `A000003C000000000000001`/`B0000038000000000000001` (OverlayPane.swift) — the file reference, the build file, the `Window` group child and the Sources entry. The IDs are retired, not reused.
 
@@ -286,21 +297,28 @@ One hop between camera and sink, as today. Frames are never queued between stage
 
 ```swift
 // CaptureEngine, on the processing queue
-private func handleMainFrame(_ source: CVPixelBuffer, _ captureTime: CMTime) {
+private func handleMainFrame(_ source: CVPixelBuffer, capturedAt captureTime: CMTime) {
     let settings = settingsSlot.peek()
-    guard !settings.beRightBack.active else { return }
+    guard !isPaused, !settings.beRightBack.active else { return }
     guard sink.state == .connected || relay.isActive else { health.recordIdle(); return }
     let now = CMClockGetTime(CMClockGetHostTimeClock())
     if settings.blur.enabled { segmenter.submit(source, at: now) }
+    // 2.4: the stage split for PipelineHealth (§10). The capture wait is
+    // now − captureTime, recorded only when it is between 0 and 1 s, so a
+    // timestamp that is not on the host clock cannot pose as latency.
+    var timings = FrameTimings(captureWait: plausible(now - captureTime))
     let started = DispatchTime.now().uptimeNanoseconds
     // 2.3: one latest frame per layer slot, no sync between them (§22.6).
     let input = FrameInput(source: source, overlays: overlaySlots.map { $0.peek() },
                            mask: segmenter.latestMask(), now: now)
-    guard let output = processor.render(input, settings: settings) else {
+    guard let rendered = processor.render(input, settings: settings) else {   // 2.4: RenderedFrame (§8)
         health.recordPoolExhausted(); return
     }
-    emit(output, at: now)
-    health.recordFrame(renderNanoseconds: DispatchTime.now().uptimeNanoseconds - started,
+    let renderedAt = DispatchTime.now().uptimeNanoseconds
+    emit(rendered.buffer, at: now)
+    timings.render = renderedAt - started; timings.graph = rendered.graphNanoseconds
+    timings.emit = DispatchTime.now().uptimeNanoseconds - renderedAt
+    health.recordFrame(timings: timings,
                        overlayAges: input.overlays.map { $0.map { (now - $0.hostTime).seconds } },
                        maskAge: input.mask.map { now - $0.capturedAt })
 }
@@ -312,7 +330,7 @@ private func emit(_ buffer: CVPixelBuffer, at hostTime: CMTime) {
 }
 ```
 
-The ticker handler: `guard settingsSlot.peek().beRightBack.active, sink.state == .connected || relay.isActive`, then `emit(processor.beRightBackFrame(settings.beRightBack), at: now)` and `health.recordFrame(renderNanoseconds: 0, …)`.
+The ticker handler: `guard settingsSlot.peek().beRightBack.active, sink.state == .connected || relay.isActive`, then `emit(processor.beRightBackFrame(settings.beRightBack), at: now)` and `health.recordFrame(timings: FrameTimings(), …)` (all zero: the card renders nothing).
 
 ### 5.3 Back-pressure
 
@@ -588,11 +606,14 @@ struct MaskSample { let current: CVPixelBuffer; let previous: CVPixelBuffer?; le
 struct FrameInput { let source: CVPixelBuffer; let overlays: [OverlayFrame?]; let mask: MaskSample?; let now: CMTime }
 // 2.3: `overlays` is indexed by layer slot (count `OverlayLayer.maximumCount`); 2.0–2.2 had `let overlay: OverlayFrame?`.
 
+// 2.4: the frame plus the CPU time the graph took before the draw, for the health split (§10).
+struct RenderedFrame { let buffer: CVPixelBuffer; let graphNanoseconds: UInt64 }
+
 final class FrameProcessor {                      // processing-queue confined
     init()
     // 2.0–2.2 had `var overlayCameraPreset = CameraPreset()`; 2.3 reads each layer's own rotation/mirror from `settings.layers`.
     var beRightBackImage: CGImage?                // set by CaptureEngine.setBeRightBackImage; invalidates the card cache
-    func render(_ input: FrameInput, settings: EffectSettings) -> CVPixelBuffer?
+    func render(_ input: FrameInput, settings: EffectSettings) -> RenderedFrame?   // 2.0–2.3 returned the CVPixelBuffer
     func beRightBackFrame(_ card: BeRightBackCard) -> CVPixelBuffer?      // cached; re-rendered on change
 }
 ```
@@ -632,6 +653,8 @@ enum CardRenderer {
 }
 ```
 The inset mask and ring are drawn at the inset's own size and translated into output space; CoreImage samples zero outside a mask's extent, which is exactly "show the background", so nothing full-frame is rasterised. Every renderer returns nil only when a `CGContext` cannot be created; the processor then skips that element rather than the frame. The name tag picks white or near-black text for the BRB card from the background's luminance so a light card stays legible.
+
+**2.4 — the per-frame artwork is IOSurface-backed.** `nameTag`, `insetMask` and `insetBorder` draw through a private `Canvas`: a `CGContext` over the base address of an IOSurface-backed `CVPixelBuffer` (`32BGRA` premultiplied in sRGB, or `OneComponent8` for the mask; the memory is zeroed first, since an IOSurface arrives with whatever was there before), finished with `CIImage(cvPixelBuffer:)` — the mask with `.colorSpace: NSNull()`, as before. CoreImage reads an IOSurface as a texture with no copy on every render, whereas a `CIImage(cgImage:)` is pulled through the `CGImage`'s data provider and uploaded whenever the context needs it — three masks, three rings and a tag per frame with three layers. Pixels and layouts are unchanged, so the composite is the same; only the per-frame cost of reusing the cache moved to zero. The BRB card is rendered once into its own 420v buffer and keeps the plain `CGContext`/`CGImage` path (`makeContext`).
 The BRB card `CGImage` becomes a `CIImage` and is rendered by the shared `CIContext` into a dedicated 420v buffer with the usual tag, so the card takes the same colour path as live frames. Title 56 pt semibold, subtitle 26 pt, centred; image mode draws the background colour then the image aspect-fit and centred.
 
 `PixelBufferPool`:
@@ -669,7 +692,11 @@ final class PersonSegmenter {
 ```swift
 struct PipelineStats: Equatable {
     var framesPerSecond: Int            // frames emitted in the last second (sink + preview path)
-    var renderMilliseconds: Double      // EMA of processor.render wall time
+    var renderMilliseconds: Double      // EMA of processor.render wall time (graph + draw) — the degradation policy's input, unchanged
+    var graphMilliseconds: Double       // 2.4: the CPU part of render — building the CIImage graph before the draw
+    var drawMilliseconds: Double        // 2.4: the CIContext.render part — GPU work and the wait for it
+    var captureWaitMilliseconds: Double // 2.4: camera timestamp → delegate entry, what AVFoundation and the queue cost before the frame was ours
+    var emitMilliseconds: Double        // 2.4: sink wrapper + send and the preview enqueue
     var segmentationMilliseconds: Double?
     var droppedByPool: Int
     var idleFrames: Int                 // camera frames that arrived while neither the sink nor the preview was consuming
@@ -678,14 +705,24 @@ struct PipelineStats: Equatable {
     var lastFrameAge: TimeInterval      // since the last emit; > 2 s while live means "No frames"
 }
 
+// 2.4: one frame's stage times in nanoseconds, measured on the processing queue; all zero for a BRB tick.
+struct FrameTimings {
+    var captureWait: UInt64?            // nil when the camera timestamp is not on the host clock (outside 0…1 s)
+    var render: UInt64                  // processor.render, call to return
+    var graph: UInt64                   // the graph-building part of render; `draw` is the remainder
+    var emit: UInt64
+}
+
 final class PipelineHealth {
-    func recordFrame(renderNanoseconds: UInt64, overlayAges: [TimeInterval?], maskAge: CMTime?)   // 2.3 signature
+    func recordFrame(timings: FrameTimings, overlayAges: [TimeInterval?], maskAge: CMTime?)   // 2.4 signature; 2.3: `renderNanoseconds:`
     func recordIdle()
     func recordPoolExhausted()
     func recordSegmentation(nanoseconds: UInt64)
     func snapshot() -> PipelineStats    // main thread, 1 Hz; resets the per-second counters
 }
 ```
+
+All five stage figures are EMAs with the same 0.1 weight as `renderMilliseconds`; the capture wait keeps its own sample count so frames without a usable timestamp do not drag it to zero. **Debug line (2.4):** once a second, from `recordFrame` on the processing queue and independent of whether the UI is sampling, `PipelineHealth` logs one line at debug level under category `pipeline` — `29 fps · capture wait 3.1 ms · graph 1.4 ms · draw 4.2 ms · render 5.6 ms · emit 0.3 ms [· segmentation 8.1 ms] · overlays [0.02 s, 0.03 s, –] · pool drops 0` — where `fps` counts the frames since the previous line. The `Report` is copied out under the lock and formatted outside it; `os_log` evaluates nothing when debug logging is off. `log stream --predicate 'subsystem == "dev.arlint.CamCycle" AND category == "pipeline"' --level debug` shows it; `AppModel.diagnosticSummary`'s "Pipeline:" line carries the same split.
 
 ---
 
@@ -695,13 +732,21 @@ final class PipelineHealth {
 final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     init(name: String, sessionQueueLabel: String, deliveryQueue: DispatchQueue,
          preferredPreset: AVCaptureSession.Preset?)
-    var onFrame: ((CVPixelBuffer, CMTime) -> Void)?     // on deliveryQueue; set once before use(_:)
+    var onFrame: ((CVPixelBuffer, String, CMTime) -> Void)?   // on deliveryQueue: buffer, the producing camera's uniqueID (2.3), the frame's PTS; set once before use(_:)
     func use(_ device: AVCaptureDevice?)                 // any thread → session queue; nil removes the input and stops
+    func setMinimumDimensions(_ dimensions: CMVideoDimensions)   // 2.4: the smallest source the consumer can use; the feed runs the format it implies
     func setPaused(_ paused: Bool)                       // stopped session = camera released
     func stop()
 }
 ```
-Behaviour is today's `CaptureEngine.use/setPaused/updateRunState` verbatim (420v requested, `alwaysDiscardsLateVideoFrames`, `beginConfiguration/commit`, `shouldRun = input != nil && !paused`). The overlay feed additionally sets `sessionPreset = .hd1280x720` when `canSetSessionPreset` says so.
+Behaviour is today's `CaptureEngine.use/setPaused/updateRunState` verbatim (420v requested, `alwaysDiscardsLateVideoFrames`, `beginConfiguration/commit`, `shouldRun = input != nil && !paused`). 2.0–2.3: the overlay feed additionally set `sessionPreset = .hd1280x720` when `canSetSessionPreset` said so.
+
+**2.4 — format selection.** A feed that has been given a minimum size (`setMinimumDimensions`, session queue, ignored when unchanged) runs `applyFormat(to:)` whenever a device is attached, whenever the minimum changes while one is attached, and before every `startRunning` (a no-op when nothing would change, so a resume costs nothing; it exists so a format the session may reset while stopped is put back before frames flow). `applyFormat` asks `CaptureFormatChooser.format(for:minimum:frameRate:)`; with a result it locks the device, sets `activeFormat` only if the active one differs (`CMFormatDescriptionEqual`), then `activeVideoMinFrameDuration = 1/30` when the format has a range containing 30 fps — after the format, because a format change resets the durations — and logs `overlay 2: Logitech C920 at 640×360 for a 320×180 inset` at info level. The session preset is left alone: `.inputPriority` does not exist on macOS, and a format set on the device outranks the preset there. Without a minimum, or when the chooser returns nil, the preset path runs exactly as before (guarded by `sessionPreset != preset` so it is not re-applied on every start). The main feed never receives a minimum and is unchanged.
+
+`CaptureFormatChooser` (`CaptureFormat.swift`, pure functions over `AVCaptureDevice.Format`):
+
+- `requiredDimensions(insetSize:rotation:)` — the inset's rendered size rounded up, swapped for a sideways layer (fill framing then maps the source's height across the inset's width). At or above it, zoom-1 fill never upsamples.
+- `format(for:minimum:frameRate:)` — *usable* formats are video, within 2 % of 16:9 (so a smaller format scales the same picture the 720p preset showed rather than cropping it; 424×240 passes, 4:3 does not) and able to deliver 30 fps. The *reference* is the best usable format at least 1280×720 — what the preset ran — or the largest usable one when the camera has nothing that big; a candidate must support every feature the reference supports (`isCenterStageSupported`, `isPortraitEffectSupported`, `isStudioLightSupported`, `reactionEffectsSupported`), because those are switched on per device in Control Center and silently stop working on a format that lacks them. Among candidates at least `minimum` in both dimensions the smallest area wins; ties go to native 420v, then 420f, then 4:2:2 uncompressed, then anything else, with JPEG/H.264/HEVC last (each of those frames is decoded before it is converted); a further tie goes to the higher maximum frame rate. Nothing at least `minimum` → the reference itself. No usable format at all → nil, and the caller falls back to the preset.
 
 ```swift
 final class CaptureEngine {                                   // main-thread API
@@ -719,7 +764,7 @@ final class CaptureEngine {                                   // main-thread API
 }
 ```
 
-`apply` stores into `settingsSlot` immediately, then on the processing queue: ~~sets `processor.overlayCameraPreset`~~ (2.0–2.2 only); compares old/new `beRightBack.active` to start/stop the `FrameTicker` (and `relay.flush()` on either transition so the last live frame is not left looking live; BRB start also calls `segmenter.clear()`); compares `blur.enabled`/`activeQuality` to call `segmenter.clear()`/`setQuality`. `setPaused(_:)` sets a processing-queue `isPaused` flag that `handleMainFrame` checks first, and on pause also dispatches `relay.flush()` and a `store(nil)` into every overlay slot there (2.3: all three; 2.0–2.2: the one `overlaySlot`), so a frame already in flight when the session stops can neither race the flush nor land in the preview after it. `use(_:)` on the main feed dispatches `segmenter.clear()`. `useOverlay(_:at:)` clears that slot synchronously (the slot is a lock, not queue-confined) before switching that slot's feed.
+`apply` stores into `settingsSlot` immediately; **2.4:** then, still on the caller's thread, gives each enabled layer's slot feed its minimum source size — `CaptureFormatChooser.requiredDimensions(insetSize: FrameGeometry.insetRect(layer:safeArea:output:).size, rotation: layer.rotation)` — so the slot's camera runs the cheapest format that covers the inset (the feed ignores a size it already has, and the chosen format changes only at a handful of size thresholds, so a size-slider drag reconfigures a camera at most a few times); then on the processing queue: ~~sets `processor.overlayCameraPreset`~~ (2.0–2.2 only); compares old/new `beRightBack.active` to start/stop the `FrameTicker` (and `relay.flush()` on either transition so the last live frame is not left looking live; BRB start also calls `segmenter.clear()`); compares `blur.enabled`/`activeQuality` to call `segmenter.clear()`/`setQuality`. `setPaused(_:)` sets a processing-queue `isPaused` flag that `handleMainFrame` checks first, and on pause also dispatches `relay.flush()` and a `store(nil)` into every overlay slot there (2.3: all three; 2.0–2.2: the one `overlaySlot`), so a frame already in flight when the session stops can neither race the flush nor land in the preview after it. `use(_:)` on the main feed dispatches `segmenter.clear()`. `useOverlay(_:at:)` clears that slot synchronously (the slot is a lock, not queue-confined) before switching that slot's feed.
 
 Overlay run state: slot `i`'s feed runs only when `i < layers.count && layers[i].enabled && layers[i]'s device is connected && !paused` (§22.6). BRB does **not** stop any feed (instant resume). Disabling or removing a layer, reordering it into another slot, pausing, or the device disappearing releases that slot's camera (indicator off).
 
@@ -1424,7 +1469,7 @@ Cost: three extra `CIImage` nodes and one `CIBlendWithMask` per enabled layer in
 
 ```swift
 private let overlayFrameQueue = DispatchQueue(label: "dev.arlint.CamCycle.frames.overlay", qos: .userInitiated)   // shared
-private let overlayFeeds: [CameraFeed]                     // 3; name "overlay 1…3", session queue "dev.arlint.CamCycle.session.overlay.\(i)", preferredPreset .hd1280x720
+private let overlayFeeds: [CameraFeed]                     // 3; name "overlay 1…3", session queue "dev.arlint.CamCycle.session.overlay.\(i)", preferredPreset .hd1280x720 (2.4: the fallback behind the per-slot format from `apply`, §11/§23)
 private let overlaySlots: [LatestValue<OverlayFrame?>]     // 3
 
 func useOverlay(_ device: AVCaptureDevice?, at slot: Int)  // overlaySlots[slot].store(nil) synchronously, then overlayFeeds[slot].use(device); late frames from the old camera are dropped by the processor's camera check
@@ -1698,3 +1743,62 @@ Seams handed to Step 2: `model.layers`, `role(of:)`, `roleChoice(of:)`, `roleUna
 - **README** rewritten per §22.12 (*Building the shot* replaces *Overlay camera*; testing step 7 is the layer plan; *What is stored* lists `ExpandedCameraID` and the 2.2 → layers rewrite).
 
 The §22.13 static-check greps could not be executed by the implementer's tooling in this environment (the shell's file-search commands were refused by the session's permission classifier); the build is the authoritative check for every retired symbol — a surviving `OverlayPane`, `AppSection.overlay` or `case .overlay` reference cannot compile — and the pbxproj entry counts (each new file exactly once in `PBXFileReference`, `PBXBuildFile`, the `Window` group and `E0000001000000000000001`) were verified by the script that made the edit.
+
+---
+
+## 23. 2.4 — Performance: three overlays at frame rate
+
+Branch `feat/screen-source`. Measured on the 2.3 build, Apple silicon: one camera 29–30 fps; the
+main camera (MacBook Pro Camera) plus two overlay cameras (iPhone Continuity Camera, Logitech
+C920) ~14 fps. Nothing about the output changes in 2.4; the extension stays at 1.7; every
+security property of §0 holds (Pause still stops all four sessions; BRB touches none; no network
+code; the tap stays opt-in; the sink is untouched). The app cannot be run here, so this section
+is a diagnosis from the code, the changes it led to, what each one saves, and the instrumentation
+that makes the next measurement precise.
+
+### 23.1 What was checked and ruled out
+
+Each suspect in the brief, against the code as it stood:
+
+| Suspect | Finding |
+| --- | --- |
+| Overlay feeds capturing at `.hd1280x720` | **Confirmed — the one cost that scales with the number of overlays and is ours to change.** Every overlay session ran 1280×720 at the camera's default rate (§1 "Overlay session preset") for an inset that is at most 512×288 and by default 320×180: 4–9× the pixels the inset can show, per overlay, per frame, paid three times over — by the camera (the iPhone's encoder and radio; the C920's USB link, which at 720p means MJPEG and a JPEG decode per frame), by AVFoundation's conversion into the 420v the data output asks for, and by CoreImage sampling the source. At 720p a Continuity Camera format may also run 60 fps, doubling the decode for frames the latest-wins slot then discards. |
+| Overlay delegates and the main delegate contending on one queue | Not the case: the main feed delivers on `dev.arlint.CamCycle.frames`, the three overlay feeds on `dev.arlint.CamCycle.frames.overlay`, and an overlay callback does one `LatestValue.store` (a few instructions under an unfair lock) and nothing else. Unchanged. |
+| CIImage graph rebuilt per frame with uncached filters; masks/rings recomputed per frame | The graph is rebuilt per frame by design (CoreImage graphs are immutable); the filters are instances reused across frames; masks, rings and the tag are rasterised only when their key changes. **What was per frame:** each cached artwork was a `CIImage(cgImage:)`, which CoreImage pulls through the `CGImage`'s data provider and uploads when it renders — with three layers that is three masks, three rings and a tag on every frame (§23.2 b). |
+| `alwaysDiscardsLateVideoFrames` unset; frames queuing behind a slow render | Set on every output (`CameraFeed.init`). The main delegate runs synchronously on the processing queue, so AVFoundation drops a frame that arrives during a render instead of queuing it, and overlay frames overwrite a slot. No queue can form. Unchanged. |
+| Preview relay converting or copying on the processing queue | It wraps the very pooled buffer in a `CMSampleBuffer` (one small CF object) and enqueues it; inactive, it returns before that. Unchanged. |
+| `CVPixelBufferPool` exhaustion | `droppedByPool` already counts it; it is now also in the debug line, so a slow consumer shows up as drops rather than as a mystery. No change to the pool. |
+| GPU | Not the bottleneck by construction: an overlay's YCbCr conversion and downscale run at inset resolution (CoreImage applies the affine as a sampler transform), and the blends and source-overs are per-pixel kernels CoreImage concatenates into the one 720p pass it already did with one camera. |
+
+The picture that emerges: the processing queue's own work grows only slightly with layers; what
+grew fourfold was the pixel traffic the overlay cameras generated on the way in — in the cameras,
+in the capture services and in AVFoundation's conversion inside this process — competing with
+the pipeline for the same cores, plus a per-frame artwork re-upload the processor did not need
+to do. 2.3 recorded only "render ms", so none of that was visible from inside the app.
+
+### 23.2 Changes
+
+**(a) Overlay cameras run the smallest 16:9 format that covers their inset** (`CaptureFormatChooser`, `CameraFeed.setMinimumDimensions`, `CaptureEngine.apply`; §11). The engine derives each enabled layer's required source size from the same `FrameGeometry.insetRect` the processor draws with (rounded up; swapped for a sideways layer) and hands it to that slot's feed on every `apply`; the feed picks the device format per §11 and reconfigures only when the chosen format or the frame-rate cap would change. Saves, per overlay, per frame: for the default 25 % inset (320×180) a C920 goes from 1280×720 MJPEG to 424×240 or 480×270 uncompressed — 7–9× fewer pixels *and* no JPEG decode; a Continuity Camera drops to its smallest 16:9 format at or above the inset (640×360 where offered; 720p stays where 720p is the smallest, and then only the 30 fps cap applies). What is preserved: the field of view (aspect ratio matched to the 720p reference), Center Stage / Portrait / Studio Light / Reactions (a candidate must support what the reference supports), and the inset's appearance (a source at least the inset's size is downsampled exactly as the 720p one was, never upsampled). Cost: a sub-second reconfiguration of that one camera when a size slider crosses a format boundary or a layer is rotated sideways; the slot keeps drawing its last frame for up to the 1 s staleness window, so the inset freezes briefly rather than disappearing.
+
+**(b) Per-frame artwork is IOSurface-backed** (`CardRenderer.Canvas`; §8). The tag, masks and rings are drawn straight into IOSurface-backed pixel buffers and read through `CIImage(cvPixelBuffer:)`, which CoreImage uses as textures with no copy. Saves the per-render data-provider read and upload of up to seven small images (≈ 2 MB with three 512×288 layers) on the processing queue. Identical pixels and layouts; the BRB card, rendered once, is unchanged.
+
+**(c) Overlay frame rate capped at the pipeline's 30** (`CameraFeed.applyFormat`). Only where the chosen format has a range containing 30 fps. A camera whose default was 60 now decodes half the frames; the output was 30 fps either way.
+
+**(d) Timing breakdown** (`FrameTimings`, `PipelineStats`, the 1 Hz debug line; §10). Capture wait (camera timestamp → delegate), graph (CPU, inside the processor), draw (`CIContext.render`), render (graph + draw, the old figure — the blur step-down policy still reads it), emit (sink + preview), segmentation, per-slot overlay ages and pool drops. `renderMilliseconds` keeps its meaning, so the 26 ms blur threshold (§5.6) is untouched. The Diagnostics card is unchanged; *Copy diagnostic summary* carries the split.
+
+Not changed, deliberately: the main feed's format (its resolution is the picture; `.high` on the built-in camera is 720p); the pool size; the queues; the processor's stage order and every filter parameter; `alwaysDiscardsLateVideoFrames`; the relay.
+
+### 23.3 Reading the next measurement
+
+With the window open (or blur on), the debug line and `pipelineStats` tell the four cases apart:
+
+- **`capture wait` high, `render` low** — the frame is old before the delegate runs: AVFoundation, the capture services or the cameras are starved. If overlays are on, check the feeds' info lines say the small formats were chosen (`overlay N: … at 640×360 …`); a camera that logs 1280×720 has no smaller 16:9 format or lost the feature filter.
+- **`graph` high** — CPU in CoreImage's graph build: more nodes than expected (a layer drawn every frame with a changing key rasterises artwork every frame; the `InsetKey` cache should hold still when nothing is dragged).
+- **`draw` high** — GPU or its wait; blur quality and the fit-mode band blur are the only heavy stages.
+- **`fps` low with all four low** — frames are not arriving: the main camera itself, or `pool drops` > 0 (the extension not draining).
+
+Target: ≥ 25 fps with three overlays on Apple silicon. Everything above is byte-for-byte the same output as 2.3 for the same inputs; if the target is still missed with the small formats confirmed in the log, the remaining lever is the main feed's own format, which this release leaves alone.
+
+### 23.4 Files
+
+New: `CamCycle/Pipeline/CaptureFormat.swift` (`A0000042000000000000001` / `B000003E000000000000001`, `Pipeline` group, `E0000001000000000000001`). Modified: `CameraFeed.swift`, `CaptureEngine.swift`, `FrameProcessor.swift` (`RenderedFrame`, graph timing), `CardRenderer.swift` (`Canvas`), `PipelineHealth.swift`, `AppModel.swift` (`diagnosticSummary` line), `README.md`, this document (preamble, §1, §3, §5.2, §8, §10, §11, §22.6). Gate: §19.1, green with zero Swift warnings; `plutil -lint` clean; nothing under `CamCycleExtension/` or `Shared/` touched.

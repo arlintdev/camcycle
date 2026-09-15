@@ -702,6 +702,8 @@ final class AppModel: ObservableObject {
                 + (unavailableShortcuts.isEmpty
                     ? "" : "  Unavailable: \(unavailableShortcuts.map(\.identifier).sorted().joined(separator: ", "))"),
             "Pipeline: \(pipelineStats.framesPerSecond) fps, render \(pipelineStats.renderMilliseconds) ms"
+                + " (graph \(pipelineStats.graphMilliseconds), draw \(pipelineStats.drawMilliseconds))"
+                + ", capture wait \(pipelineStats.captureWaitMilliseconds) ms, emit \(pipelineStats.emitMilliseconds) ms"
                 + (pipelineStats.segmentationMilliseconds.map { ", segmentation \($0) ms" } ?? "")
                 + ", dropped by pool \(pipelineStats.droppedByPool)",
         ]

@@ -38,6 +38,14 @@ struct FrameInput {
     let now: CMTime
 }
 
+/// One rendered frame with the split the health counters want: how long the
+/// CoreImage graph took to build on the CPU before the draw began. The draw
+/// is the remainder of the caller's own measurement of `render`.
+struct RenderedFrame {
+    let buffer: CVPixelBuffer
+    let graphNanoseconds: UInt64
+}
+
 /// The effects chain: camera frame in, 1280×720 420v frame out.
 ///
 /// Confined to the processing queue and therefore free of locks. One
@@ -132,7 +140,8 @@ final class FrameProcessor {
 
     /// Renders one frame. Nil means no output buffer was free — the extension
     /// has stopped draining — and the frame is dropped.
-    func render(_ input: FrameInput, settings: EffectSettings) -> CVPixelBuffer? {
+    func render(_ input: FrameInput, settings: EffectSettings) -> RenderedFrame? {
+        let started = DispatchTime.now().uptimeNanoseconds
         guard let destination = pool?.makeBuffer() else { return nil }
         // Tagged before rendering rather than after, so nothing that looks at
         // the buffer ever sees it untagged. CoreImage encodes BT.709 video
@@ -176,10 +185,11 @@ final class FrameProcessor {
                 .composited(over: image)
         }
 
+        let graphNanoseconds = DispatchTime.now().uptimeNanoseconds - started
         let interval = signposter.beginInterval("render")
         ciContext.render(image, to: destination, bounds: Self.output, colorSpace: Self.outputColorSpace)
         signposter.endInterval("render", interval)
-        return destination
+        return RenderedFrame(buffer: destination, graphNanoseconds: graphNanoseconds)
     }
 
     // MARK: Be Right Back
