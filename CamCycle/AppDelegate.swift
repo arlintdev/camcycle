@@ -21,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.image = NSImage(
-            systemSymbolName: "arrow.triangle.2.circlepath.camera",
+            systemSymbolName: "camera.aperture",
             accessibilityDescription: "CamCycle")
             ?? NSImage(systemSymbolName: "video.fill", accessibilityDescription: "CamCycle")
         statusItem.button?.image?.isTemplate = true
