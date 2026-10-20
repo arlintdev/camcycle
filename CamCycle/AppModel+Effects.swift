@@ -168,6 +168,7 @@ extension AppModel {
         isPreviewActive = active
         capture.setPreviewActive(active)
         updateStatsSampling()
+        updateStandby()
     }
 
     func reconnectVirtualCamera() {

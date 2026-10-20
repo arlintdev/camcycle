@@ -240,6 +240,9 @@ private struct SidebarFooter: View {
         guard let source = model.selectedSource else {
             return Status(headline: "No source", detail: "Connect a camera or a display", tone: .neutral)
         }
+        if model.isStandingBy {
+            return Status(headline: "Standing by", detail: "Released until an app uses CamCycle", tone: .neutral)
+        }
         let detail: String
         if model.sinkState == .connected {
             detail = model.isPreviewActive ? "\(model.pipelineStats.framesPerSecond) fps → CamCycle" : "Feeding CamCycle"
