@@ -98,8 +98,11 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
 
     // MARK: CMIOExtensionDeviceSource
 
+    static let consumerCountProperty = CMIOExtensionProperty(
+        rawValue: CamCycleConstants.consumerCountPropertyName)
+
     var availableProperties: Set<CMIOExtensionProperty> {
-        [.deviceTransportType, .deviceModel]
+        [.deviceTransportType, .deviceModel, Self.consumerCountProperty]
     }
 
     func deviceProperties(forProperties properties: Set<CMIOExtensionProperty>) throws
@@ -112,7 +115,24 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
         if properties.contains(.deviceModel) {
             deviceProperties.model = CamCycleConstants.deviceLocalizedName
         }
+        if properties.contains(Self.consumerCountProperty) {
+            let count = queue.sync { sourceReaderCount }
+            deviceProperties.setPropertyState(
+                Self.consumerCountState(count), forProperty: Self.consumerCountProperty)
+        }
         return deviceProperties
+    }
+
+    private static func consumerCountState(_ count: Int) -> CMIOExtensionPropertyState<AnyObject> {
+        CMIOExtensionPropertyState(value: String(count) as NSString)
+    }
+
+    /// Queue. Tells listening clients — the app — that the number of readers
+    /// changed, so it can take its cameras back or let them go.
+    private func notifyConsumerCountChanged() {
+        device.notifyPropertiesChanged([
+            Self.consumerCountProperty: Self.consumerCountState(sourceReaderCount)
+        ])
     }
 
     func setDeviceProperties(_ deviceProperties: CMIOExtensionDeviceProperties) throws {
@@ -124,6 +144,7 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
     func startSourceStream() {
         queue.async {
             self.sourceReaderCount += 1
+            self.notifyConsumerCountChanged()
             guard self.sourceReaderCount == 1 else { return }
             log.info("source stream started")
             self.startPlaceholderTimer()
@@ -132,7 +153,9 @@ final class CamCycleDeviceSource: NSObject, CMIOExtensionDeviceSource {
 
     func stopSourceStream() {
         queue.async {
-            self.sourceReaderCount = max(0, self.sourceReaderCount - 1)
+            guard self.sourceReaderCount > 0 else { return }
+            self.sourceReaderCount -= 1
+            self.notifyConsumerCountChanged()
             guard self.sourceReaderCount == 0 else { return }
             log.info("source stream stopped")
             self.placeholderTimer?.cancel()

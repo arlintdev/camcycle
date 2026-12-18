@@ -25,10 +25,18 @@ final class VirtualCameraSink {
     private(set) var state: State = .notFound
     var onStateChange: ((State) -> Void)?
 
+    /// How many clients are reading the virtual camera, as the extension
+    /// reports it. Nil while not connected, and for an extension older than
+    /// 1.8, which does not report it.
+    private(set) var consumerCount: Int?
+    /// Main thread.
+    var onConsumerCountChange: ((Int?) -> Void)?
+
     private var deviceID: CMIODeviceID?
     private var streamID: CMIOStreamID?
     private var queue: CMSimpleQueue?
     private var reconnectTimer: DispatchSourceTimer?
+    private var consumerTimer: DispatchSourceTimer?
 
     private let lock = NSLock()
     private var droppedFrames = 0
@@ -56,11 +64,22 @@ final class VirtualCameraSink {
         timer.setEventHandler { [weak self] in self?.connectIfPossible() }
         timer.resume()
         reconnectTimer = timer
+
+        // A property read is one round trip to the extension; twice a second
+        // keeps the gap between an app opening the camera and frames arriving
+        // short without a listener whose removal could race its callback.
+        let consumers = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        consumers.schedule(deadline: .now(), repeating: .milliseconds(500), leeway: .milliseconds(100))
+        consumers.setEventHandler { [weak self] in self?.refreshConsumerCount() }
+        consumers.resume()
+        consumerTimer = consumers
     }
 
     func stop() {
         reconnectTimer?.cancel()
         reconnectTimer = nil
+        consumerTimer?.cancel()
+        consumerTimer = nil
         removeDeviceListListener()
         disconnect()
     }
@@ -113,6 +132,27 @@ final class VirtualCameraSink {
         lastAcceptedHostTime = 0
         stallReconnectScheduled = false
         setState(.notFound)
+        setConsumerCount(nil)
+    }
+
+    /// Called with `lock` held.
+    private func setConsumerCount(_ count: Int?) {
+        guard consumerCount != count else { return }
+        consumerCount = count
+        log.info("virtual camera readers: \(count.map(String.init) ?? "unknown", privacy: .public)")
+        let handler = onConsumerCountChange
+        DispatchQueue.main.async { handler?(count) }
+    }
+
+    private func refreshConsumerCount() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let deviceID, state == .connected else {
+            setConsumerCount(nil)
+            return
+        }
+        let value = Self.stringProperty(deviceID, CamCycleConstants.consumerCountPropertySelector)
+        setConsumerCount(value.flatMap { Int($0) })
     }
 
     private func setState(_ newState: State) {
@@ -136,6 +176,7 @@ final class VirtualCameraSink {
             streamID = nil
             queue = nil
             setState(.notFound)
+            setConsumerCount(nil)
         }
 
         guard let device = Self.findCamCycleDevice() else {

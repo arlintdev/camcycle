@@ -30,6 +30,17 @@ enum CamCycleConstants {
     /// `CMIODevicePropertyDeviceUID` value the app matches on.
     static var deviceUID: String { deviceUUID.uuidString }
 
+    // MARK: Consumers
+
+    /// A custom device property carrying how many clients are reading the
+    /// source stream, as a decimal string — the value type CoreMediaIO is
+    /// known to carry across for a custom property. The app reads it to
+    /// release its cameras while nothing is watching. Extensions before 1.8
+    /// do not publish it, and the app treats its absence as "in use".
+    static let consumerCountPropertyName = "4cc_cnsm_glob_0000"
+    /// The same property's selector, `'cnsm'`, for the CMIOObject API.
+    static let consumerCountPropertySelector: UInt32 = 0x636E_736D
+
     // MARK: Video format
 
     static let frameWidth: Int32 = 1280

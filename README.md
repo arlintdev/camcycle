@@ -334,6 +334,23 @@ Resuming puts everything back, including a rotation that was running when you
 paused. Choosing a source while paused resumes automatically, since picking a
 source you cannot see would otherwise do nothing.
 
+### Standing by
+
+CamCycle also lets go of its sources on its own when nothing is watching. The
+extension tells the app how many apps are reading the virtual camera; when that
+is none and the preview is not on screen (window closed, hidden, minimised,
+covered, or the preview collapsed) for three seconds, every camera and screen
+stream is released exactly as Pause would, and the status line says *Standing
+by*. The moment an app opens “CamCycle” or the preview comes back, the sources
+are taken back — the app shows the placeholder card for the second or so the
+camera takes to start. The three-second grace keeps the light from flickering
+when an app restarts its stream, as Zoom does when its settings open.
+
+Standby is not Pause: it never shows in the Pause button, and an app opening
+the camera never undoes a Pause. With an extension older than 1.8, which does
+not report its readers, CamCycle assumes someone is watching and keeps its
+sources open, as before.
+
 The extension also falls back to the placeholder on its own if frames stop
 arriving for more than about a second and a half, without the sink being
 closed. Without that a paused — or crashed — app would leave the last frame on
@@ -547,7 +564,8 @@ others: the app moved to 2.1, 2.3 and then 2.4 while the extension stayed at
 streams all live entirely on the app side of the sink. The switch
 from BGRA to NV12 before them was the other kind — the
 extension's advertised format moved, so it went from 1.6 to 1.7 and the app
-from 1.7 to 1.8.
+from 1.7 to 1.8. 2.5 (standing by) is that kind too: the extension publishes
+its reader count, so it went to 1.8 and asks for an update.
 
 ### Reconnecting after an extension update
 

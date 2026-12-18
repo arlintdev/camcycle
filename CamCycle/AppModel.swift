@@ -87,6 +87,14 @@ final class AppModel: ObservableObject {
     /// Authoritative. The capture engine applies it on its own queue, so the UI
     /// must never read the engine's copy back — it lags.
     @Published private(set) var isPaused = false
+    /// The sources are released because nothing is looking at the output: no
+    /// app is reading the virtual camera and the preview is not on screen.
+    /// Starts true so a launch with nobody watching never opens a camera; the
+    /// first look at the sink and the window settles it.
+    @Published private(set) var isStandingBy = true
+    /// Readers of the virtual camera as the extension reports them; nil when
+    /// unknown — not connected, or an extension older than 1.8.
+    @Published private(set) var virtualCameraConsumers: Int?
     @Published private(set) var isAutoSwitching = false
     @Published private(set) var autoSwitchInterval: TimeInterval = 30
     @Published private(set) var nextAutoSwitchDate: Date?
@@ -187,6 +195,11 @@ final class AppModel: ObservableObject {
     }
 
     private var rotationWasRunningBeforePause = false
+    private var standbyTimer: Timer?
+    /// How long the output must go unwatched before the sources are released,
+    /// so an app that restarts its stream — Zoom does when its settings open —
+    /// does not flash the camera light off and on.
+    private static let standbyGrace: TimeInterval = 3
     private var cancellables: Set<AnyCancellable> = []
     private var observers: [NSObjectProtocol] = []
 
@@ -259,6 +272,11 @@ final class AppModel: ObservableObject {
             // The device appearing or vanishing is the strongest hint that
             // sysextd's answer has changed.
             self?.extensionMonitor.refresh()
+            self?.updateStandby()
+        }
+        sink.onConsumerCountChange = { [weak self] count in
+            self?.virtualCameraConsumers = count
+            self?.updateStandby()
         }
 
         extensionMonitor.$status.assign(to: &$extensionStatus)
@@ -288,6 +306,9 @@ final class AppModel: ObservableObject {
         autoSwitchInterval = autoSwitcher.interval
 
         capture.apply(effects)
+        // Before any feed is handed a source, so none opens until something
+        // is watching.
+        capture.setPaused(true)
         syncSourceFeeds()
     }
 
@@ -332,6 +353,8 @@ final class AppModel: ObservableObject {
         // "off" and defeat restoring it at the next launch.
         statsTimer?.invalidate()
         statsTimer = nil
+        standbyTimer?.invalidate()
+        standbyTimer = nil
         capture.stop()
         sink.stop()
         effectsStore.flush()
@@ -468,7 +491,43 @@ final class AppModel: ObservableObject {
         }
 
         isPaused = paused
-        capture.setPaused(paused)
+        capture.setPaused(paused || isStandingBy)
+    }
+
+    // MARK: Standby
+
+    /// Whether anything would see a frame: the preview on screen, or an app
+    /// reading the virtual camera. An extension that does not report its
+    /// readers is assumed to have one, which is how every release before this
+    /// behaved.
+    private var isOutputWatched: Bool {
+        if isPreviewActive { return true }
+        guard sinkState == .connected else { return false }
+        return (virtualCameraConsumers ?? 1) > 0
+    }
+
+    /// Takes the sources back the moment something watches, and lets them go
+    /// once nothing has for `standbyGrace`. Independent of Pause: either one
+    /// keeps the sources released, and leaving standby never undoes a Pause.
+    func updateStandby() {
+        if isOutputWatched {
+            standbyTimer?.invalidate()
+            standbyTimer = nil
+            setStandingBy(false)
+        } else if !isStandingBy, standbyTimer == nil {
+            standbyTimer = Timer.scheduledTimer(withTimeInterval: Self.standbyGrace, repeats: false) {
+                [weak self] _ in
+                guard let self else { return }
+                self.standbyTimer = nil
+                if !self.isOutputWatched { self.setStandingBy(true) }
+            }
+        }
+    }
+
+    private func setStandingBy(_ standingBy: Bool) {
+        guard standingBy != isStandingBy else { return }
+        isStandingBy = standingBy
+        capture.setPaused(isPaused || standingBy)
     }
 
     // MARK: Shortcuts
@@ -642,6 +701,7 @@ final class AppModel: ObservableObject {
                 return isPaused ? "Be Right Back — no source in use" : "Be Right Back — sending your card"
             }
             if isPaused { return "Paused — no source in use" }
+            if isStandingBy { return "Standing by — no app is using “CamCycle”" }
             return "Feeding “CamCycle” from \(selectedSource?.displayName ?? "no source")"
         case .deviceOnly:
             return "Camera extension installed, but not receiving video"
@@ -696,6 +756,7 @@ final class AppModel: ObservableObject {
         case .connected:
             if isBeRightBack { return "Sending the Be Right Back card" }
             if isPaused { return "Paused" }
+            if isStandingBy { return "Standing by — no app is using it" }
             return "Feeding from \(selectedSource?.displayName ?? "no source")"
         case .deviceOnly:
             return "Installed, but not receiving video"
@@ -748,6 +809,7 @@ final class AppModel: ObservableObject {
             "Main source: \(selectedSource.map(sourceDescription) ?? "none")",
             "Overlays: \(layers.isEmpty ? "none" : layers.map(layerDescription).joined(separator: "; "))",
             "Effects: \(effectsOn.isEmpty ? "none" : effectsOn.joined(separator: ", "))",
+            "Standing by: \(isStandingBy)  Readers: \(virtualCameraConsumers.map(String.init) ?? "unknown")",
             "Paused: \(isPaused)  Be Right Back: \(isBeRightBack)  Auto-Switch: \(isAutoSwitching)",
             "Shortcuts in games: \(isGameModeEnabled)  Shortcut table: \(shortcutsAreDefault ? "defaults" : "customised")"
                 + (unavailableShortcuts.isEmpty
