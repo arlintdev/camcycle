@@ -1,40 +1,21 @@
-CamCycle Proprietary License
+MIT License
 
-Copyright (c) 2026 Austin Arlint. All rights reserved.
+Copyright (c) 2026 Austin Arlint
 
-This software, including its source code, binaries, documentation, designs,
-and assets (together, the "Software"), is the proprietary property of Austin
-Arlint and is protected by copyright law and international treaties.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-1. Grant. Austin Arlint grants you a personal, non-exclusive, non-transferable,
-   revocable licence to download and run the official release binaries of the
-   Software, as published at https://github.com/arlintdev/camcycle/releases,
-   for your own personal or internal business use.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-2. Source code. The source code is made available for viewing only. No licence
-   is granted to copy, modify, compile, distribute, sublicense, sell, or create
-   derivative works from the source code, in whole or in part, without prior
-   written permission from Austin Arlint.
-
-3. Restrictions. You may not (a) redistribute, resell, rent, lease, or lend the
-   Software; (b) remove or alter any copyright or proprietary notice; (c) use
-   the Software's name, artwork, or identifiers to market a derivative product;
-   or (d) circumvent any technical measure in the Software.
-
-4. Contributions. Any contribution you submit to this repository is assigned to
-   Austin Arlint on submission and may be used under this licence.
-
-5. No warranty. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
-
-6. Limitation of liability. IN NO EVENT SHALL AUSTIN ARLINT BE LIABLE FOR ANY
-   CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT,
-   OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR
-   THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-7. Termination. This licence terminates automatically if you breach any of its
-   terms. On termination you must stop using and delete all copies of the
-   Software.
-
-For permissions beyond this licence, contact austin@arlint.dev.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
