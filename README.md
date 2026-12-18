@@ -1,18 +1,80 @@
-# CamCycle
+<p align="center">
+  <img src="docs/images/icon.png" width="128" height="128" alt="CamCycle icon">
+</p>
 
-A macOS app that gives you a global keyboard shortcut to switch which camera
-your video apps are using — with a live preview of what they receive, effects
-applied before the frame leaves your Mac, up to three cameras, displays or
-windows as picture-in-picture layers, a display or window as the main picture
-when you want to share your screen, and a menu bar item for when the window is
-closed.
+<h1 align="center">CamCycle</h1>
 
-macOS has no system-wide "current camera" setting — Zoom, Meet, FaceTime and the
-rest each pick a device themselves, and changing it means digging through that
-app's settings mid-call. CamCycle installs a virtual camera named **CamCycle**.
-You select it once in each app; after that a keystroke decides which physical
-camera is actually feeding it, and every app follows along with no
+<p align="center">
+  <b>One virtual camera for every video app. A keystroke decides what it shows.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/arlintdev/camcycle/releases/latest"><img src="https://img.shields.io/github/v/release/arlintdev/camcycle?label=download&color=4c6ef5" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-555" alt="macOS 14 or later">
+  <img src="https://img.shields.io/badge/Apple%20silicon%20%2B%20Intel-universal-555" alt="Universal">
+  <img src="https://img.shields.io/badge/notarized-Developer%20ID-2f9e44" alt="Notarized">
+</p>
+
+<p align="center">
+  <img src="docs/images/demo.gif" width="640" alt="An overlay camera moving between corners of the live preview, then background blur turning on and off">
+</p>
+
+macOS has no system-wide "current camera" setting. Zoom, Meet, FaceTime and
+the rest each pick a device themselves, and changing it means digging through
+that app's settings mid-call. CamCycle installs a virtual camera named
+**CamCycle**. You select it once in each app. After that, a keystroke decides
+which camera, display or window feeds it, and every app follows along with no
 reconfiguration.
+
+- **Switch sources from anywhere.** `⌃⌘1`–`⌃⌘9` pick a source and `⌃⌘0` cycles
+  to the next. You can rebind them all, and they also work in games.
+- **Build a shot.** Up to three cameras, displays or windows as
+  picture-in-picture overlays. Drag them on the preview and frame each one.
+- **Effects before the frame leaves your Mac.** Colour, on-device background
+  blur, a name tag, and a safe area for apps that crop to 4:3 or square.
+- **Share your screen as a camera.** Use a display or a single window as the
+  main picture or as an overlay.
+- **Be Right Back and Pause.** Send a card instead of video, or release every
+  camera with one key.
+- **Standing by.** When no app is watching, CamCycle releases every camera
+  and the light goes off.
+- **Auto-Switch.** Rotate through your sources on a timer.
+- **No network code.** Video goes camera → CamCycle → virtual camera and
+  nowhere else.
+
+<p align="center">
+  <a href="https://github.com/arlintdev/camcycle/releases/latest"><b>Download the latest release ↓</b></a>
+</p>
+
+## A look around
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/preview.png" alt="Preview & Sources: the live preview with an overlay, and a row per source with Main / Overlay / Off"></td>
+    <td width="50%"><img src="docs/images/effects.png" alt="Effects: safe area, colour sliders and background blur"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Preview &amp; Sources</b>: build the shot from cameras, displays and windows</td>
+    <td align="center"><b>Effects</b>: safe area, colour, blur, name tag, Be Right Back</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/shortcuts.png" alt="Shortcuts: a table of global shortcuts, each one recordable"></td>
+    <td width="50%"><img src="docs/images/auto-switch.png" alt="Auto-Switch: interval and which sources are in the rotation"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Shortcuts</b>: click any one to record a new combination</td>
+    <td align="center"><b>Auto-Switch</b>: a timer, and which sources it visits</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/extension.png" alt="Extension & Status: install state, version and permissions"></td>
+    <td width="50%" valign="top">
+      <br>
+      <b>Extension &amp; Status</b>: whether the camera extension is installed,
+      approved and receiving video, which version is running, and camera and
+      Screen Recording access, each with a button that fixes it.
+    </td>
+  </tr>
+</table>
 
 ## Shortcuts
 
@@ -48,7 +110,7 @@ The `⌘` shortcuts work whenever the CamCycle window is in front.
 
 Requires macOS 14 or later, Apple silicon or Intel.
 
-1. Download the `.dmg` from [Releases](https://github.com/arlintdev/camcycle/releases).
+1. Download the `.dmg` from the [latest release](https://github.com/arlintdev/camcycle/releases/latest).
 2. Drag **CamCycle** into `/Applications`. This is not optional — macOS refuses
    to activate a camera extension that lives anywhere else.
 3. Launch it, allow camera access, then press **Install…** on the banner in the
