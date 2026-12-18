@@ -57,7 +57,7 @@ struct PreferencesPane: View {
             }
             RowDivider()
             Footnote(
-                "CamCycle has no network code. Video goes from the camera, through this app, into the virtual camera, and nowhere else; background blur runs on-device with Vision. MIT licence.")
+                "CamCycle has no network code. Video goes from the camera, through this app, into the virtual camera, and nowhere else; background blur runs on-device with Vision. Proprietary licence: the source is public to read, not to reuse.")
         }
     }
 
