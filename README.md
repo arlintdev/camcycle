@@ -628,7 +628,8 @@ streams all live entirely on the app side of the sink. The switch
 from BGRA to NV12 before them was the other kind — the
 extension's advertised format moved, so it went from 1.6 to 1.7 and the app
 from 1.7 to 1.8. 2.5 (standing by) is that kind too: the extension publishes
-its reader count, so it went to 1.8 and asks for an update.
+its reader count, so it went to 1.8 and asks for an update. 2.5.1 changes only the
+licence to MIT, so the extension stays at 1.8.
 
 ### Reconnecting after an extension update
 
