@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/macOS-14%2B-555" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Apple%20silicon%20%2B%20Intel-universal-555" alt="Universal">
   <img src="https://img.shields.io/badge/notarized-Developer%20ID-2f9e44" alt="Notarized">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-555" alt="MIT license"></a>
 </p>
 
 <p align="center">
@@ -755,6 +756,4 @@ approved by a person — so this is the manual acceptance pass for a release:
 
 ## License
 
-Proprietary. Source is available to read; the official release binaries may be
-used personally or internally. Copying, modifying, or redistributing the code
-requires written permission. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
